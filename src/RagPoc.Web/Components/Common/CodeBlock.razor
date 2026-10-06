@@ -1,0 +1,11 @@
+@if (!string.IsNullOrEmpty(Title))
+{
+    <div class="code-title">@Title</div>
+}
+<pre class="code @Class"><code>@Code</code></pre>
+
+@code {
+    [Parameter, EditorRequired] public string Code { get; set; } = string.Empty;
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? Class { get; set; }
+}

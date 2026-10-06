@@ -1,0 +1,166 @@
+@page "/configuration"
+@using RagPoc.Infrastructure.Configuration
+@inject AiProviderInfo Providers
+@inject IOptions<AiOptions> AiOptions
+@inject IOptions<ChunkingOptions> ChunkingDefaults
+@inject IOptions<RetrievalOptions> RetrievalDefaults
+
+<PageTitle>Configuration · RAG.NET</PageTitle>
+
+<PageHeader Eyebrow="System" Title="Configuration">
+    The pipeline in <code>RagPoc.Core</code> only knows the <code>IEmbeddingGenerator</code> and <code>IChatClient</code>
+    abstractions from <em>Microsoft.Extensions.AI</em>. Which provider sits behind them is decided in
+    <code>appsettings.json</code>. Switching providers needs no code change.
+</PageHeader>
+
+<div class="grid-2">
+    <div class="card">
+        <div class="row-between">
+            <h2 class="card-title mb-0"><Icon Name="cpu" /> Embedding provider</h2>
+            <span class="badge @(Providers.IsEmbeddingSemantic ? "badge-success" : "badge-warning")">@(Providers.IsEmbeddingSemantic ? "semantic" : "lexical")</span>
+        </div>
+        <div class="stat-value mt-1">@Providers.EmbeddingProvider</div>
+        <div class="mono small muted mb-1">@Providers.EmbeddingModel</div>
+        <p class="small muted mb-0">@Providers.EmbeddingDescription</p>
+    </div>
+    <div class="card">
+        <div class="row-between">
+            <h2 class="card-title mb-0"><Icon Name="sparkles" /> Chat / generation provider</h2>
+            <span class="badge @(Providers.IsChatLlm ? "badge-success" : "badge-warning")">@(Providers.IsChatLlm ? "LLM" : "no LLM")</span>
+        </div>
+        <div class="stat-value mt-1">@Providers.ChatProvider</div>
+        <div class="mono small muted mb-1">@Providers.ChatModel</div>
+        <p class="small muted mb-0">@Providers.ChatDescription</p>
+    </div>
+</div>
+
+<div class="card mt-2">
+    <h2 class="card-title"><Icon Name="sliders" /> RAG defaults</h2>
+    <p class="card-subtitle">Defaults from the <code>Rag</code> section. You can override them per request in the UI.</p>
+    <div class="row">
+        <span class="badge badge-primary">Chunking: @ChunkingDefaults.Value.Strategy</span>
+        <span class="badge">Chunk size: @ChunkingDefaults.Value.ChunkSize chars</span>
+        <span class="badge">Overlap: @ChunkingDefaults.Value.ChunkOverlap chars</span>
+        <span class="badge badge-primary">Top-K: @RetrievalDefaults.Value.TopK</span>
+        <span class="badge">Min score: @DisplayFormat.Score(RetrievalDefaults.Value.MinScore)</span>
+    </div>
+</div>
+
+<section class="section">
+    <h2 class="section-title"><Icon Name="refresh" /> How to switch providers</h2>
+    <Explainer Title="Important: embeddings and re-indexing" IconName="alert">
+        Documents and questions must be embedded by the <strong>same</strong> model. Because the vector store is in memory, restarting
+        the app after changing <code>EmbeddingProvider</code> re-indexes the sample documents automatically with the new model.
+    </Explainer>
+
+    <div class="grid-2">
+        <div class="card">
+            <h3 class="card-title"><span class="badge badge-success">Free · local</span> Ollama</h3>
+            <p class="small muted">Runs open-weight models on your machine. Gives you <strong>semantic</strong> embeddings and a real LLM, offline.</p>
+            <ol class="small">
+                <li>Install Ollama from <code>https://ollama.com</code></li>
+                <li>Pull the models:</li>
+            </ol>
+            <CodeBlock Code="@OllamaPull" />
+            <ol class="small" start="3">
+                <li>Update <code>appsettings.json</code> and restart:</li>
+            </ol>
+            <CodeBlock Code="@OllamaConfig" />
+        </div>
+
+        <div class="card">
+            <h3 class="card-title"><span class="badge badge-primary">API key</span> Claude (Anthropic)</h3>
+            <p class="small muted">High-quality generation via the official Anthropic .NET SDK (<code>AnthropicClient.AsIChatClient(...)</code>). Anthropic has no embedding API, so pair it with Local or Ollama embeddings.</p>
+            <ol class="small">
+                <li>Store your API key outside source control (pick one):</li>
+            </ol>
+            <CodeBlock Code="@AnthropicKey" />
+            <ol class="small" start="2">
+                <li>Update <code>appsettings.json</code> and restart:</li>
+            </ol>
+            <CodeBlock Code="@AnthropicConfig" />
+        </div>
+    </div>
+</section>
+
+<section class="section">
+    <h2 class="section-title"><Icon Name="code" /> Solution architecture</h2>
+    <div class="grid-2">
+        <CodeBlock Code="@SolutionTree" />
+        <div class="card">
+            <h3>Design principles</h3>
+            <ul class="small muted">
+                <li><strong>Dependency inversion</strong>: Core depends on abstractions only (<code>IVectorStore</code>, <code>ITextChunker</code>, <code>IChatClient</code>…).</li>
+                <li><strong>Strategy pattern</strong>: chunkers are interchangeable and resolved by <code>ITextChunkerFactory</code>.</li>
+                <li><strong>Single responsibility</strong>: chunking, embedding, storage, prompting and generation are separate classes.</li>
+                <li><strong>Observable pipeline</strong>: each RAG step is exposed separately so the UI can visualise and time it.</li>
+                <li><strong>Testable</strong>: <code>RagPoc.Tests</code> covers chunkers, similarity, the vector store, prompts and the end-to-end pipeline offline.</li>
+            </ul>
+        </div>
+    </div>
+</section>
+
+@code {
+    private const string OllamaPull =
+        """
+        ollama pull nomic-embed-text
+        ollama pull llama3.2
+        """;
+
+    private const string OllamaConfig =
+        """
+        "AI": {
+          "EmbeddingProvider": "Ollama",
+          "ChatProvider": "Ollama",
+          "Ollama": {
+            "Endpoint": "http://localhost:11434",
+            "ChatModel": "llama3.2",
+            "EmbeddingModel": "nomic-embed-text"
+          }
+        },
+        "Rag": { "Retrieval": { "MinScore": 0.40 } }
+        """;
+
+    private const string AnthropicKey =
+        """
+        # Option A: environment variable (read by the SDK automatically)
+        setx ANTHROPIC_API_KEY "sk-ant-..."
+
+        # Option B: .NET user-secrets (from src/RagPoc.Web)
+        dotnet user-secrets init
+        dotnet user-secrets set "AI:Anthropic:ApiKey" "sk-ant-..."
+        """;
+
+    private const string AnthropicConfig =
+        """
+        "AI": {
+          "EmbeddingProvider": "Local",   // or "Ollama"
+          "ChatProvider": "Anthropic",
+          "Anthropic": {
+            "Model": "claude-opus-5-5",
+            "MaxOutputTokens": 16000
+          }
+        }
+        """;
+
+    private const string SolutionTree =
+        """
+        RagPoc.slnx
+        ├─ src/
+        │  ├─ RagPoc.Core            ← provider-agnostic RAG logic
+        │  │  ├─ Abstractions/       IVectorStore, ITextChunker, IRagPipeline…
+        │  │  ├─ Chunking/           FixedSizeChunker, SentenceChunker
+        │  │  ├─ Storage/            InMemoryVectorStore, InMemoryDocumentStore
+        │  │  ├─ Retrieval/          VectorMath (cosine similarity)
+        │  │  ├─ Prompting/          RagPromptBuilder, RagPromptFormat
+        │  │  ├─ Ingestion/          DocumentIngestionService
+        │  │  └─ Pipeline/           RagPipeline
+        │  ├─ RagPoc.Infrastructure  ← concrete AI providers
+        │  │  ├─ Embeddings/         LocalHashingEmbeddingGenerator
+        │  │  ├─ Chat/               OfflineExtractiveChatClient
+        │  │  └─ DependencyInjection/ Ollama · Anthropic wiring
+        │  └─ RagPoc.Web             ← Blazor UI (this app)
+        └─ tests/
+           └─ RagPoc.Tests           ← xUnit tests
+        """;
+}

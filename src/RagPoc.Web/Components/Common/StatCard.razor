@@ -1,0 +1,18 @@
+<div class="stat">
+    <div class="stat-icon"><Icon Name="@IconName" Size="20" /></div>
+    <div>
+        <div class="stat-label">@Label</div>
+        <div class="stat-value">@Value</div>
+        @if (!string.IsNullOrEmpty(Hint))
+        {
+            <div class="stat-hint">@Hint</div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string Value { get; set; } = string.Empty;
+    [Parameter] public string? Hint { get; set; }
+    [Parameter] public string IconName { get; set; } = "info";
+}

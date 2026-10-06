@@ -1,0 +1,225 @@
+@page "/search-lab"
+@using Microsoft.Extensions.AI
+@using RagPoc.Core.Retrieval
+@inject IRagPipeline Pipeline
+@inject IVectorStore VectorStore
+@inject IEmbeddingGenerator<string, Embedding<float>> EmbeddingGenerator
+@inject AiProviderInfo Providers
+@inject IOptions<RetrievalOptions> RetrievalDefaults
+
+<PageTitle>Retrieval Lab · RAG.NET</PageTitle>
+
+<PageHeader Eyebrow="Phase 2 · Querying → step 3" Title="Retrieval Lab">
+    The "R" in RAG. Type a question to see which chunks the vector search returns and how similar each one is.
+    No LLM is involved, so this is the best place to debug retrieval quality.
+</PageHeader>
+
+<Explainer Title="How similarity search works" Open="false">
+    <ol>
+        <li>Your query is converted into a vector by the <strong>same</strong> embedding model used for the documents (<em>@Providers.EmbeddingModel</em>).</li>
+        <li>The vector store computes the <strong>cosine similarity</strong> between the query vector and every chunk vector: <code>cos(θ) = (A·B) / (‖A‖·‖B‖)</code>.</li>
+        <li>Chunks are sorted by score, and the <strong>Top-K</strong> are returned. Chunks under the <strong>minimum score</strong> (red marker) would not be sent to the LLM.</li>
+    </ol>
+    @if (!Providers.IsEmbeddingSemantic)
+    {
+        <p class="mb-0">
+            <strong>Experiment:</strong> the offline embedder is <em>lexical</em>. Search <code>annual leave days</code> and then
+            <code>how much vacation do I get</code>. The second query shares almost no words with the documents and scores poorly,
+            even though it means the same thing. A neural model (Ollama) fixes this. See <a href="configuration">Configuration</a>.
+        </p>
+    }
+</Explainer>
+
+<div class="card mb-3">
+    <form class="ask-form" @onsubmit="SearchAsync">
+        <input class="input input-lg" @bind="query" @bind:event="oninput" placeholder="Search the knowledge base…" disabled="@isSearching" />
+        <button class="btn btn-primary btn-lg" type="submit" disabled="@(isSearching || string.IsNullOrWhiteSpace(query))">
+            <Icon Name="search" /> Search
+        </button>
+    </form>
+    <div class="chips mt-1">
+        <span class="small subtle">Try:</span>
+        @foreach (var sample in SampleQueries)
+        {
+            <button class="chip" type="button" @onclick="() => SearchSampleAsync(sample)" disabled="@isSearching">@sample</button>
+        }
+    </div>
+    <div class="field-row mt-2">
+        <div class="field mb-0">
+            <label class="label" for="topk">Top-K <span class="value">@options.TopK</span></label>
+            <input id="topk" type="range" min="1" max="@RetrievalOptions.MaxTopK" @bind="options.TopK" @bind:event="oninput" />
+        </div>
+        <div class="field mb-0">
+            <label class="label" for="minscore">Minimum score <span class="value">@DisplayFormat.Score(options.MinScore)</span></label>
+            <input id="minscore" type="range" min="0" max="1" step="0.01" @bind="options.MinScore" @bind:event="oninput" @bind:culture="CultureInfo.InvariantCulture" />
+        </div>
+    </div>
+</div>
+
+@if (error is not null)
+{
+    <div class="alert alert-danger"><Icon Name="alert" /><div>@error</div></div>
+}
+
+@if (VectorStore.Count == 0)
+{
+    <div class="alert alert-warning"><Icon Name="alert" /><div>The knowledge base is empty. <a href="knowledge-base">Add or load documents</a> first.</div></div>
+}
+
+@if (result is not null)
+{
+    <div class="grid-sidebar">
+        <div>
+            <div class="row-between mb-1">
+                <h2 class="mb-0">Results for "@result.Query"</h2>
+                <div class="row">
+                    <span class="badge badge-success">@result.RelevantChunks.Count above threshold</span>
+                    <span class="badge">@result.Candidates.Count returned</span>
+                </div>
+            </div>
+            @if (result.Candidates.Count == 0)
+            {
+                <EmptyState Title="No chunks found" IconName="search" />
+            }
+            <div class="chunk-list">
+                @foreach (var candidate in result.Candidates)
+                {
+                    <ChunkCard Index="candidate.Chunk.Index" Text="@candidate.Chunk.Text" Title="@($"Rank {candidate.Rank} · {candidate.Chunk.DocumentTitle}")"
+                               StartOffset="candidate.Chunk.StartOffset" EndOffset="candidate.Chunk.EndOffset" Dimmed="!candidate.PassedThreshold">
+                        <Header>
+                            @if (!candidate.PassedThreshold)
+                            {
+                                <span class="badge badge-danger">below threshold</span>
+                            }
+                            <ScoreBar Score="candidate.Score" Threshold="result.Options.MinScore" />
+                        </Header>
+                    </ChunkCard>
+                }
+            </div>
+        </div>
+
+        <aside class="stack">
+            <div class="card">
+                <h3 class="card-title"><Icon Name="cpu" /> Query embedding</h3>
+                <p class="small muted">Your query as the model sees it.</p>
+                <VectorPreview Vector="result.QueryEmbedding" Dimensions="32" />
+            </div>
+            <div class="card">
+                <h3 class="card-title"><Icon Name="clock" /> Timings</h3>
+                <div class="row-between small"><span class="muted">Embed query</span><strong>@DisplayFormat.Duration(result.EmbeddingDuration)</strong></div>
+                <div class="row-between small"><span class="muted">Vector search (@VectorStore.Count vectors)</span><strong>@DisplayFormat.Duration(result.SearchDuration)</strong></div>
+            </div>
+        </aside>
+    </div>
+}
+
+@* ---------- Similarity playground ---------- *@
+<section class="section">
+    <div class="card">
+        <h2 class="card-title"><Icon Name="vector" /> Compare any two texts</h2>
+        <p class="card-subtitle">Embed two sentences and compute their cosine similarity, the exact operation the vector store runs for every chunk.</p>
+        <div class="grid-2">
+            <div class="field mb-0">
+                <label class="label" for="text-a">Text A</label>
+                <input id="text-a" class="input" @bind="textA" @bind:event="oninput" />
+            </div>
+            <div class="field mb-0">
+                <label class="label" for="text-b">Text B</label>
+                <input id="text-b" class="input" @bind="textB" @bind:event="oninput" />
+            </div>
+        </div>
+        <div class="row mt-2">
+            <button class="btn btn-primary" @onclick="CompareAsync" disabled="@(string.IsNullOrWhiteSpace(textA) || string.IsNullOrWhiteSpace(textB))">
+                <Icon Name="zap" /> Compute similarity
+            </button>
+            <span class="small subtle">Try pairs with shared words vs. pairs with the same meaning but different words.</span>
+        </div>
+        @if (similarity is { } score)
+        {
+            <div class="similarity-result mt-2">
+                <span class="similarity-value">@DisplayFormat.Score(score)</span>
+                <div class="grow">
+                    <ScoreBar Score="score" />
+                    <div class="small muted mt-1">@DescribeSimilarity(score)</div>
+                </div>
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    private static readonly string[] SampleQueries =
+    [
+        "annual leave days",
+        "how much vacation do I get",
+        "lost laptop",
+        "hotel cost limit",
+        "maximum file size upload",
+    ];
+
+    private RetrievalOptions options = new();
+    private string query = string.Empty;
+    private RetrievalResult? result;
+    private bool isSearching;
+    private string? error;
+
+    private string textA = "Employees receive 24 days of paid annual leave.";
+    private string textB = "How many vacation days do I get?";
+    private float? similarity;
+
+    protected override void OnInitialized() => options = RetrievalDefaults.Value with { };
+
+    private async Task SearchSampleAsync(string sample)
+    {
+        query = sample;
+        await SearchAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return;
+        }
+
+        isSearching = true;
+        error = null;
+        try
+        {
+            result = await Pipeline.RetrieveAsync(query.Trim(), options with { });
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or ArgumentException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            isSearching = false;
+        }
+    }
+
+    private async Task CompareAsync()
+    {
+        error = null;
+        try
+        {
+            var embeddings = await EmbeddingGenerator.GenerateAsync([textA, textB]);
+            similarity = VectorMath.CosineSimilarity(embeddings[0].Vector.Span, embeddings[1].Vector.Span);
+        }
+        catch (HttpRequestException ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private string DescribeSimilarity(float score) => score switch
+    {
+        >= 0.8f => "Very similar: almost the same content.",
+        >= 0.5f => "Clearly related.",
+        >= 0.25f => "Somewhat related.",
+        > 0.05f => "Weakly related.",
+        _ => Providers.IsEmbeddingSemantic
+            ? "Unrelated."
+            : "Unrelated, or related in meaning but without shared words. The lexical embedder cannot tell the difference.",
+    };
+}

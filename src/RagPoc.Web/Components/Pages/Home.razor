@@ -1,0 +1,161 @@
+@page "/"
+@inject IDocumentStore DocumentStore
+@inject IVectorStore VectorStore
+@inject AiProviderInfo Providers
+
+<PageTitle>RAG.NET · Retrieval-Augmented Generation in .NET</PageTitle>
+
+<section class="hero">
+    <span class="eyebrow-light">Level 1 · Basic RAG pipeline</span>
+    <h1>Retrieval-Augmented Generation, explained in .NET</h1>
+    <p>
+        Large language models only know what they were trained on. RAG gives them <strong>your</strong> knowledge:
+        it finds the passages relevant to a question and hands them to the model, so the answer is grounded,
+        up to date and cites its sources. This POC lets you see and tweak every step.
+    </p>
+    <div class="row mt-2">
+        <a class="btn btn-light btn-lg" href="ask"><Icon Name="message" /> Ask a question</a>
+        <a class="btn btn-outline-light btn-lg" href="concepts"><Icon Name="book" /> Learn the concepts</a>
+    </div>
+</section>
+
+<div class="grid-4 mt-3">
+    <StatCard Label="Documents" Value="@DocumentStore.GetAll().Count.ToString(CultureInfo.InvariantCulture)" Hint="in the knowledge base" IconName="file" />
+    <StatCard Label="Chunks / vectors" Value="@VectorStore.Count.ToString(CultureInfo.InvariantCulture)" Hint="searchable pieces" IconName="vector" />
+    <StatCard Label="Embeddings" Value="@Providers.EmbeddingProvider" Hint="@(Providers.IsEmbeddingSemantic ? "semantic (neural)" : "lexical (offline)")" IconName="cpu" />
+    <StatCard Label="Generation" Value="@Providers.ChatProvider" Hint="@(Providers.IsChatLlm ? "LLM" : "extractive (no LLM)")" IconName="sparkles" />
+</div>
+
+<section class="section">
+    <h2 class="section-title"><Icon Name="target" /> Why RAG?</h2>
+    <div class="grid-4">
+        <div class="card feature">
+            <div class="feature-icon"><Icon Name="clock" /></div>
+            <div><h3>Fresh knowledge</h3><p>Models have a training cut-off. RAG reads your latest documents at question time.</p></div>
+        </div>
+        <div class="card feature">
+            <div class="feature-icon"><Icon Name="shield" /></div>
+            <div><h3>Private data</h3><p>Use internal policies, wikis and product docs without retraining or fine-tuning a model.</p></div>
+        </div>
+        <div class="card feature">
+            <div class="feature-icon"><Icon Name="target" /></div>
+            <div><h3>Fewer hallucinations</h3><p>The model is told to answer only from the retrieved context, and to say when it doesn't know.</p></div>
+        </div>
+        <div class="card feature">
+            <div class="feature-icon"><Icon Name="quote" /></div>
+            <div><h3>Citations</h3><p>Every answer points back to the exact passages it used, so people can verify it.</p></div>
+        </div>
+    </div>
+</section>
+
+<section class="section">
+    <h2 class="section-title"><Icon Name="layers" /> The two phases of a RAG system</h2>
+
+    <div class="flow-lane">
+        <div class="flow-lane-head">
+            <div>
+                <span class="badge badge-primary">Phase 1</span>
+                <strong>&nbsp;Indexing</strong>
+                <span class="muted small">: done once per document, ahead of time</span>
+            </div>
+            <a class="small" href="knowledge-base">Open the Knowledge Base →</a>
+        </div>
+        <div class="flow">
+            <a class="flow-node" href="knowledge-base">
+                <span class="flow-icon"><Icon Name="file" /></span>
+                <strong>Load documents</strong>
+                <span>Text and Markdown files, or pasted content.</span>
+            </a>
+            <div class="flow-arrow"><Icon Name="arrow-right" /></div>
+            <a class="flow-node" href="chunking-lab">
+                <span class="flow-icon"><Icon Name="scissors" /></span>
+                <strong>Chunk</strong>
+                <span>Split into small overlapping passages.</span>
+            </a>
+            <div class="flow-arrow"><Icon Name="arrow-right" /></div>
+            <a class="flow-node" href="search-lab">
+                <span class="flow-icon"><Icon Name="cpu" /></span>
+                <strong>Embed</strong>
+                <span>Turn each chunk into a vector of numbers.</span>
+            </a>
+            <div class="flow-arrow"><Icon Name="arrow-right" /></div>
+            <a class="flow-node" href="knowledge-base">
+                <span class="flow-icon"><Icon Name="database" /></span>
+                <strong>Store</strong>
+                <span>Save vectors + text in a vector store.</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="flow-lane">
+        <div class="flow-lane-head">
+            <div>
+                <span class="badge badge-success">Phase 2</span>
+                <strong>&nbsp;Querying</strong>
+                <span class="muted small">: runs for every question</span>
+            </div>
+            <a class="small" href="ask">Watch it run on the Ask page →</a>
+        </div>
+        <div class="flow">
+            <a class="flow-node" href="ask">
+                <span class="flow-icon"><Icon Name="message" /></span>
+                <strong>Question</strong>
+                <span>The user asks something in plain language.</span>
+            </a>
+            <div class="flow-arrow"><Icon Name="arrow-right" /></div>
+            <a class="flow-node" href="search-lab">
+                <span class="flow-icon"><Icon Name="cpu" /></span>
+                <strong>Embed query</strong>
+                <span>Same embedding model as the documents.</span>
+            </a>
+            <div class="flow-arrow"><Icon Name="arrow-right" /></div>
+            <a class="flow-node" href="search-lab">
+                <span class="flow-icon"><Icon Name="search" /></span>
+                <strong>Retrieve</strong>
+                <span>Top-K most similar chunks (cosine similarity).</span>
+            </a>
+            <div class="flow-arrow"><Icon Name="arrow-right" /></div>
+            <a class="flow-node" href="ask">
+                <span class="flow-icon"><Icon Name="layers" /></span>
+                <strong>Augment</strong>
+                <span>Insert chunks into a grounded prompt.</span>
+            </a>
+            <div class="flow-arrow"><Icon Name="arrow-right" /></div>
+            <a class="flow-node" href="ask">
+                <span class="flow-icon"><Icon Name="sparkles" /></span>
+                <strong>Generate</strong>
+                <span>The LLM answers and cites [sources].</span>
+            </a>
+        </div>
+    </div>
+</section>
+
+<section class="section grid-2">
+    <div class="card">
+        <h2 class="card-title"><Icon Name="map" /> Suggested tour</h2>
+        <p class="card-subtitle">Follow the numbered pages in the sidebar. Each page explains what it shows.</p>
+        <ol class="stack-sm" style="padding-left:1.1rem">
+            <li><a href="concepts"><strong>RAG Concepts</strong></a>: read the theory behind every step (10 min).</li>
+            <li><a href="knowledge-base"><strong>Knowledge Base</strong></a>: see the sample documents, add your own, inspect their chunks and vectors.</li>
+            <li><a href="chunking-lab"><strong>Chunking Lab</strong></a>: play with chunk size, overlap and strategy and watch the chunks change live.</li>
+            <li><a href="search-lab"><strong>Retrieval Lab</strong></a>: run similarity search only, without an LLM, and compare any two texts.</li>
+            <li><a href="ask"><strong>Ask</strong></a>: run the full pipeline and inspect every intermediate result, including the final prompt.</li>
+            <li><a href="configuration"><strong>Configuration</strong></a>: switch to Ollama or Claude for real semantic search and generation.</li>
+        </ol>
+    </div>
+
+    <div class="card">
+        <h2 class="card-title"><Icon Name="check" /> What Level 1 covers</h2>
+        <p class="card-subtitle">The core building blocks every RAG system has, implemented with clean, provider-agnostic C#.</p>
+        <ul class="checklist stack-sm">
+            <li><Icon Name="check" /> Document ingestion & text normalisation</li>
+            <li><Icon Name="check" /> Fixed-size and sentence-aware chunking with overlap</li>
+            <li><Icon Name="check" /> Embeddings via <code>IEmbeddingGenerator</code> (offline or Ollama)</li>
+            <li><Icon Name="check" /> In-memory vector store with cosine similarity (SIMD)</li>
+            <li><Icon Name="check" /> Top-K retrieval with a relevance threshold</li>
+            <li><Icon Name="check" /> Grounded prompt template with numbered citations</li>
+            <li><Icon Name="check" /> Streaming generation via <code>IChatClient</code> (offline, Ollama or Claude)</li>
+        </ul>
+        <p class="small muted mt-2 mb-0">Hybrid search, re-ranking, query rewriting, evaluation and more are planned for the next levels. See the <a href="concepts#roadmap">roadmap</a>.</p>
+    </div>
+</section>

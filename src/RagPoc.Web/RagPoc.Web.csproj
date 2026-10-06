@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- RagPoc.Web: Blazor (Interactive Server) UI that visualises and explains every RAG step. -->
+
+  <PropertyGroup>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RagPoc.Core\RagPoc.Core.csproj" />
+    <ProjectReference Include="..\RagPoc.Infrastructure\RagPoc.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Sample knowledge-base documents that are ingested on startup. -->
+    <None Update="SampleData\**\*.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.4.0" />
+  </ItemGroup>
+
+</Project>

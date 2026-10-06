@@ -1,0 +1,424 @@
+@page "/ask"
+@using System.Diagnostics
+@using System.Text
+@using Microsoft.Extensions.AI
+@implements IDisposable
+@inject IRagPipeline Pipeline
+@inject IVectorStore VectorStore
+@inject AiProviderInfo Providers
+@inject IOptions<RetrievalOptions> RetrievalDefaults
+
+<PageTitle>Ask · RAG.NET</PageTitle>
+
+<PageHeader Eyebrow="Phase 2 · Querying → step 4" Title="Ask the knowledge base">
+    Run the complete RAG pipeline and inspect every intermediate result: the query vector, the retrieved chunks and their
+    scores, the exact prompt sent to the model, and the streamed answer with citations.
+</PageHeader>
+
+<Explainer Title="What happens when you press Ask?" Open="false">
+    <ol class="mb-0">
+        <li><strong>Embed</strong>: the question becomes a vector, using the same model as the documents.</li>
+        <li><strong>Retrieve</strong>: the vector store returns the Top-K most similar chunks; weak matches below the minimum score are dropped.</li>
+        <li><strong>Augment</strong>: the surviving chunks are numbered and inserted into a prompt that instructs the model to answer only from them and cite sources.</li>
+        <li><strong>Generate</strong>: the prompt is sent to <em>@Providers.ChatModel</em> via <code>IChatClient</code>, and the answer streams back token by token.</li>
+    </ol>
+</Explainer>
+
+@if (!Providers.IsChatLlm)
+{
+    <div class="alert alert-info">
+        <Icon Name="info" />
+        <div>
+            <strong>Offline mode:</strong> answers are <em>extracted</em> from the retrieved chunks by keyword overlap, with no LLM involved.
+            Retrieval, augmentation and streaming are real. <a href="configuration">Connect Ollama or Claude</a> to see true generation.
+        </div>
+    </div>
+}
+
+@if (VectorStore.Count == 0)
+{
+    <div class="alert alert-warning"><Icon Name="alert" /><div>The knowledge base is empty. <a href="knowledge-base">Add or load documents</a> first.</div></div>
+}
+
+<div class="card mb-3">
+    <form class="ask-form" @onsubmit="AskAsync">
+        <input class="input input-lg" @bind="question" @bind:event="oninput" placeholder="e.g. How many days of annual leave do I get?" disabled="@isRunning" />
+        @if (isRunning)
+        {
+            <button class="btn btn-lg" type="button" @onclick="Stop"><Icon Name="x" /> Stop</button>
+        }
+        else
+        {
+            <button class="btn btn-primary btn-lg" type="submit" disabled="@string.IsNullOrWhiteSpace(question)"><Icon Name="send" /> Ask</button>
+        }
+    </form>
+    <div class="chips mt-1">
+        <span class="small subtle">Try:</span>
+        @foreach (var sample in SampleQuestions)
+        {
+            <button class="chip" type="button" @onclick="() => AskSampleAsync(sample)" disabled="@isRunning">@sample</button>
+        }
+    </div>
+    <details class="settings">
+        <summary>Retrieval settings: Top-K = @options.TopK, minimum score = @DisplayFormat.Score(options.MinScore)</summary>
+        <div class="field-row">
+            <div class="field mb-0">
+                <label class="label" for="topk">Top-K <span class="value">@options.TopK</span></label>
+                <input id="topk" type="range" min="1" max="10" @bind="options.TopK" @bind:event="oninput" disabled="@isRunning" />
+                <span class="help">How many chunks to retrieve.</span>
+            </div>
+            <div class="field mb-0">
+                <label class="label" for="minscore">Minimum score <span class="value">@DisplayFormat.Score(options.MinScore)</span></label>
+                <input id="minscore" type="range" min="0" max="1" step="0.01" @bind="options.MinScore" @bind:event="oninput" @bind:culture="CultureInfo.InvariantCulture" disabled="@isRunning" />
+                <span class="help">Chunks below this similarity are not sent to the model. Set it high to see the "not found" behaviour.</span>
+            </div>
+        </div>
+    </details>
+</div>
+
+@if (askedQuestion is not null)
+{
+    <div class="grid-sidebar">
+        <div class="pipeline">
+            @* ---- Step 1: embed ---- *@
+            <PipelineStep Number="1" Title="Embed the question" Status="embedStatus" Duration="retrieval?.EmbeddingDuration"
+                          Description="@($"\"{askedQuestion}\" → vector via {Providers.EmbeddingModel}")">
+                @if (retrieval is not null)
+                {
+                    <VectorPreview Vector="retrieval.QueryEmbedding" Dimensions="40" />
+                }
+            </PipelineStep>
+
+            @* ---- Step 2: retrieve ---- *@
+            <PipelineStep Number="2" Title="Retrieve relevant chunks" Status="retrieveStatus" Duration="retrieval?.SearchDuration"
+                          Description="@($"Cosine similarity against {VectorStore.Count} vectors · Top-{options.TopK} · min score {DisplayFormat.Score(options.MinScore)}")">
+                @if (retrieval is not null)
+                {
+                    @if (retrieval.Candidates.Count == 0)
+                    {
+                        <p class="muted mb-0">No chunks in the vector store.</p>
+                    }
+                    <div class="chunk-list">
+                        @foreach (var candidate in retrieval.Candidates)
+                        {
+                            <ChunkCard Index="candidate.Chunk.Index" Text="@candidate.Chunk.Text" Dimmed="!candidate.PassedThreshold"
+                                       Title="@(candidate.PassedThreshold ? $"[{PassageNumber(candidate)}] {candidate.Chunk.DocumentTitle}" : candidate.Chunk.DocumentTitle)"
+                                       StartOffset="candidate.Chunk.StartOffset" EndOffset="candidate.Chunk.EndOffset">
+                                <Header>
+                                    @if (!candidate.PassedThreshold)
+                                    {
+                                        <span class="badge badge-danger">filtered out</span>
+                                    }
+                                    <ScoreBar Score="candidate.Score" Threshold="options.MinScore" />
+                                </Header>
+                            </ChunkCard>
+                        }
+                    </div>
+                }
+            </PipelineStep>
+
+            @* ---- Step 3: augment ---- *@
+            <PipelineStep Number="3" Title="Augment the prompt" Status="augmentStatus"
+                          Description="Insert the relevant chunks as numbered passages into a grounded prompt">
+                @if (prompt is not null)
+                {
+                    <div class="row mb-1">
+                        <span class="badge badge-primary">@prompt.ContextChunks.Count passages</span>
+                        <span class="badge">≈ @prompt.EstimatedTokens tokens</span>
+                        <span class="badge">@((prompt.SystemPrompt.Length + prompt.UserPrompt.Length).ToString("N0", CultureInfo.InvariantCulture)) chars</span>
+                    </div>
+                    @if (prompt.ContextChunks.Count == 0)
+                    {
+                        <div class="alert alert-warning mb-1"><Icon Name="alert" /><div>No chunk passed the threshold. The model is told there is no context and should reply that it can't find the answer. This is grounding at work.</div></div>
+                    }
+                    <details>
+                        <summary class="small" style="cursor:pointer;font-weight:600">Show the full prompt sent to the model</summary>
+                        <div class="prompt-view mt-1">
+                            <CodeBlock Title="System message" Code="@prompt.SystemPrompt" />
+                            <CodeBlock Title="User message" Code="@prompt.UserPrompt" />
+                        </div>
+                    </details>
+                }
+            </PipelineStep>
+
+            @* ---- Step 4: generate ---- *@
+            <PipelineStep Number="4" Title="Generate the answer" Status="generateStatus" Duration="generationDuration"
+                          Description="@($"Streaming from {Providers.ChatProvider} · {Providers.ChatModel}")">
+                @if (generateStatus is not StepStatus.Pending)
+                {
+                    @if (timeToFirstToken is { } ttft)
+                    {
+                        <div class="row mb-1">
+                            <span class="badge" title="Time until the first token arrived">first token after @DisplayFormat.Duration(ttft)</span>
+                        </div>
+                    }
+                    <div class="answer-box">
+                        @if (answer.Length == 0 && generateStatus == StepStatus.Running)
+                        {
+                            <span class="muted"><span class="spinner"></span> Waiting for the model…</span>
+                        }
+                        else
+                        {
+                            <MarkdownView Markdown="@answer.ToString()" Class="@(generateStatus == StepStatus.Running ? "cursor" : null)" />
+                        }
+                    </div>
+                }
+                @if (notice is not null)
+                {
+                    <div class="alert alert-warning mt-1 mb-0"><Icon Name="alert" /><div>@notice</div></div>
+                }
+            </PipelineStep>
+
+            @if (error is not null)
+            {
+                <div class="alert alert-danger">
+                    <Icon Name="alert" />
+                    <div>
+                        <strong>The pipeline failed.</strong> @error
+                        <p class="mt-1 mb-0 small">@ProviderHint</p>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <aside class="stack">
+            <div class="card">
+                <h3 class="card-title"><Icon Name="quote" /> Sources</h3>
+                @if (prompt is null || prompt.ContextChunks.Count == 0)
+                {
+                    <p class="small muted mb-0">Sources appear here once chunks are retrieved.</p>
+                }
+                else
+                {
+                    <p class="small muted">Passages given to the model. Faded ones were not cited in the answer.</p>
+                    <ul class="source-list">
+                        @for (var i = 0; i < prompt.ContextChunks.Count; i++)
+                        {
+                            var number = i + 1;
+                            var chunk = prompt.ContextChunks[i].Chunk;
+                            <li class="@(generateStatus == StepStatus.Done && !citations.Contains(number) ? "uncited" : null)">
+                                <span class="cite">@number</span>
+                                <span>
+                                    <a href="knowledge-base/@chunk.DocumentId">@chunk.DocumentTitle</a>
+                                    <span class="xsmall subtle">chunk @(chunk.Index + 1) · score @DisplayFormat.Score(prompt.ContextChunks[i].Score)</span>
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                }
+            </div>
+
+            <div class="card">
+                <h3 class="card-title"><Icon Name="clock" /> Timeline</h3>
+                <div class="stack-sm small">
+                    <div class="row-between"><span class="muted">1. Embed question</span><strong>@FormatDuration(retrieval?.EmbeddingDuration)</strong></div>
+                    <div class="row-between"><span class="muted">2. Vector search</span><strong>@FormatDuration(retrieval?.SearchDuration)</strong></div>
+                    <div class="row-between"><span class="muted">3. Build prompt</span><strong>@FormatDuration(promptDuration)</strong></div>
+                    <div class="row-between"><span class="muted">4. Generate</span><strong>@FormatDuration(generationDuration)</strong></div>
+                    <hr class="mt-0 mb-0" />
+                    <div class="row-between"><span>Total</span><strong>@FormatDuration(totalDuration)</strong></div>
+                </div>
+            </div>
+
+            @if (history.Count > 0)
+            {
+                <div class="card">
+                    <h3 class="card-title"><Icon Name="refresh" /> Recent questions</h3>
+                    <div class="stack-sm">
+                        @foreach (var past in history)
+                        {
+                            <button class="chip" style="text-align:left" @onclick="() => AskSampleAsync(past)" disabled="@isRunning">@past</button>
+                        }
+                    </div>
+                </div>
+            }
+        </aside>
+    </div>
+}
+
+@code {
+    private static readonly TimeSpan RenderInterval = TimeSpan.FromMilliseconds(40);
+    private const int MaxHistory = 6;
+
+    private static readonly string[] SampleQuestions =
+    [
+        "How many days of annual leave do I get?",
+        "How many days can I work from abroad?",
+        "What is the daily meal limit when travelling?",
+        "What should I do if I lose my laptop?",
+        "How long is file version history kept?",
+        "What is the company's stock price?",
+    ];
+
+    private RetrievalOptions options = new();
+    private string question = string.Empty;
+    private string? askedQuestion;
+
+    private RetrievalResult? retrieval;
+    private RagPrompt? prompt;
+    private readonly StringBuilder answer = new();
+    private IReadOnlyList<int> citations = [];
+
+    private StepStatus embedStatus, retrieveStatus, augmentStatus, generateStatus;
+    private TimeSpan? promptDuration, generationDuration, timeToFirstToken, totalDuration;
+    private string? error;
+    private string? notice;
+    private bool isRunning;
+
+    private readonly List<string> history = [];
+    private CancellationTokenSource? cancellation;
+
+    private string ProviderHint => Providers.ChatProvider switch
+    {
+        "Ollama" => "Is Ollama running, and have you pulled the configured models (ollama pull <model>)?",
+        "Anthropic" => "Is the ANTHROPIC_API_KEY environment variable (or the AI:Anthropic:ApiKey user-secret) set?",
+        _ => "Check the application logs for details.",
+    };
+
+    protected override void OnInitialized() => options = RetrievalDefaults.Value with { };
+
+    private async Task AskSampleAsync(string sample)
+    {
+        question = sample;
+        await AskAsync();
+    }
+
+    private async Task AskAsync()
+    {
+        if (isRunning || string.IsNullOrWhiteSpace(question))
+        {
+            return;
+        }
+
+        ResetRun();
+        askedQuestion = question.Trim();
+        isRunning = true;
+        cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        var total = Stopwatch.StartNew();
+
+        try
+        {
+            // Step 1 + 2: embed the question and search the vector store.
+            embedStatus = retrieveStatus = StepStatus.Running;
+            StateHasChanged();
+            retrieval = await Pipeline.RetrieveAsync(askedQuestion, options with { }, token);
+            embedStatus = retrieveStatus = StepStatus.Done;
+
+            // Step 3: build the grounded prompt.
+            augmentStatus = StepStatus.Running;
+            var stopwatch = Stopwatch.StartNew();
+            prompt = Pipeline.BuildPrompt(askedQuestion, retrieval);
+            promptDuration = stopwatch.Elapsed;
+            augmentStatus = StepStatus.Done;
+
+            // Step 4: stream the answer.
+            generateStatus = StepStatus.Running;
+            StateHasChanged();
+            await StreamAnswerAsync(prompt, token);
+            generateStatus = StepStatus.Done;
+
+            AddToHistory(askedQuestion);
+        }
+        catch (OperationCanceledException)
+        {
+            MarkRunningSteps(StepStatus.Skipped);
+            notice = "Stopped by user.";
+        }
+        catch (Exception ex)
+        {
+            // UI boundary: any provider failure (network, auth, model not found…) is shown to the user instead of crashing the circuit.
+            MarkRunningSteps(StepStatus.Failed);
+            error = ex.Message;
+        }
+        finally
+        {
+            totalDuration = total.Elapsed;
+            citations = MarkdownRenderer.ExtractCitations(answer.ToString());
+            isRunning = false;
+            cancellation?.Dispose();
+            cancellation = null;
+        }
+    }
+
+    private async Task StreamAnswerAsync(RagPrompt ragPrompt, CancellationToken token)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var lastRender = TimeSpan.Zero;
+
+        await foreach (var update in Pipeline.GenerateStreamingAsync(ragPrompt, token))
+        {
+            if (timeToFirstToken is null && !string.IsNullOrEmpty(update.Text))
+            {
+                timeToFirstToken = stopwatch.Elapsed;
+            }
+
+            answer.Append(update.Text);
+            notice ??= DescribeFinishReason(update.FinishReason);
+
+            // Throttle re-renders so fast token streams don't flood the SignalR connection.
+            if (stopwatch.Elapsed - lastRender > RenderInterval)
+            {
+                lastRender = stopwatch.Elapsed;
+                StateHasChanged();
+            }
+        }
+
+        generationDuration = stopwatch.Elapsed;
+    }
+
+    private static string? DescribeFinishReason(ChatFinishReason? reason)
+    {
+        if (reason == ChatFinishReason.Length)
+        {
+            return "The answer was cut off because it reached the maximum output token limit.";
+        }
+
+        return reason == ChatFinishReason.ContentFilter
+            ? "The model declined to answer this request."
+            : null;
+    }
+
+    private void Stop() => cancellation?.Cancel();
+
+    private void ResetRun()
+    {
+        retrieval = null;
+        prompt = null;
+        answer.Clear();
+        citations = [];
+        embedStatus = retrieveStatus = augmentStatus = generateStatus = StepStatus.Pending;
+        promptDuration = generationDuration = timeToFirstToken = totalDuration = null;
+        error = notice = null;
+    }
+
+    private void MarkRunningSteps(StepStatus status)
+    {
+        if (embedStatus == StepStatus.Running) embedStatus = status;
+        if (retrieveStatus == StepStatus.Running) retrieveStatus = status;
+        if (augmentStatus == StepStatus.Running) augmentStatus = status;
+        if (generateStatus == StepStatus.Running) generateStatus = status;
+    }
+
+    private void AddToHistory(string asked)
+    {
+        history.Remove(asked);
+        history.Insert(0, asked);
+        if (history.Count > MaxHistory)
+        {
+            history.RemoveAt(history.Count - 1);
+        }
+    }
+
+    /// <summary>Position of a chunk in the prompt ([1], [2], …), matching the citation numbers.</summary>
+    private int PassageNumber(RetrievedChunk candidate) =>
+        retrieval is null ? 0 : retrieval.RelevantChunks.ToList().IndexOf(candidate) + 1;
+
+    private static string FormatDuration(TimeSpan? duration) => duration is { } d ? DisplayFormat.Duration(d) : "–";
+
+    public void Dispose()
+    {
+        cancellation?.Cancel();
+        cancellation?.Dispose();
+    }
+}

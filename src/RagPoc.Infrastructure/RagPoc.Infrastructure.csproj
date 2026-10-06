@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    RagPoc.Infrastructure: concrete AI providers (local/offline, Ollama, Anthropic Claude)
+    plugged in behind the Microsoft.Extensions.AI abstractions used by RagPoc.Core.
+  -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\RagPoc.Core\RagPoc.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Anthropic" Version="12.53.0" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="10.10.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.12" />
+    <PackageReference Include="OllamaSharp" Version="5.5.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RagPoc.Tests" />
+  </ItemGroup>
+
+</Project>

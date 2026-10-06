@@ -1,0 +1,288 @@
+@page "/knowledge-base"
+@inject IDocumentIngestionService Ingestion
+@inject IDocumentStore DocumentStore
+@inject IVectorStore VectorStore
+@inject SampleDocumentLoader SampleLoader
+@inject AiProviderInfo Providers
+@inject IOptions<ChunkingOptions> ChunkingDefaults
+
+<PageTitle>Knowledge Base · RAG.NET</PageTitle>
+
+<PageHeader Eyebrow="Phase 1 · Indexing" Title="Knowledge Base">
+    <ChildContent>
+        Add documents to the knowledge base. Each one is normalised, split into chunks, converted into embedding vectors
+        and stored in the in-memory vector store, ready to be searched.
+    </ChildContent>
+    <Actions>
+        <button class="btn" @onclick="LoadSamplesAsync" disabled="@isBusy"><Icon Name="refresh" /> Load sample documents</button>
+        <button class="btn btn-danger" @onclick="ClearAllAsync" disabled="@(isBusy || documents.Count == 0)">
+            <Icon Name="trash" /> @(confirmClear ? "Click again to confirm" : "Clear all")
+        </button>
+    </Actions>
+</PageHeader>
+
+<Explainer Title="What happens when you add a document?" Open="false">
+    <ol class="mb-0">
+        <li><strong>Normalise</strong>: line endings are unified and repeated blank lines collapsed.</li>
+        <li><strong>Chunk</strong>: the text is split using the strategy, size and overlap you choose below.</li>
+        <li><strong>Embed</strong>: every chunk is sent to the embedding model (<em>@Providers.EmbeddingModel</em>) in batches; each becomes a vector.</li>
+        <li><strong>Store</strong>: vectors, chunk text and offsets are saved in the vector store; the original document goes into the document store.</li>
+    </ol>
+    <p class="mt-1 mb-0">Everything is in memory, so the knowledge base resets when the app restarts. The sample documents are re-loaded automatically at startup.</p>
+</Explainer>
+
+@if (message is not null)
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        <Icon Name="@(isError ? "alert" : "check")" />
+        <div>@message</div>
+    </div>
+}
+
+<div class="grid-4 mb-3">
+    <StatCard Label="Documents" Value="@documents.Count.ToString(CultureInfo.InvariantCulture)" IconName="file" />
+    <StatCard Label="Chunks / vectors" Value="@VectorStore.Count.ToString(CultureInfo.InvariantCulture)" IconName="vector" />
+    <StatCard Label="Characters indexed" Value="@documents.Sum(d => d.Content.Length).ToString("N0", CultureInfo.InvariantCulture)" IconName="book" />
+    <StatCard Label="Embedding model" Value="@Providers.EmbeddingProvider" Hint="@Providers.EmbeddingModel" IconName="cpu" />
+</div>
+
+<div class="grid-form">
+    @* ---------- Add document form ---------- *@
+    <div class="card">
+        <h2 class="card-title"><Icon Name="plus" /> Add a document</h2>
+        <p class="card-subtitle">Paste text or load a <code>.txt</code> / <code>.md</code> file (max 2 MB).</p>
+
+        <div class="field">
+            <label class="label" for="doc-title">Title</label>
+            <input id="doc-title" class="input" @bind="title" @bind:event="oninput" placeholder="e.g. Onboarding guide" disabled="@isBusy" />
+        </div>
+
+        <div class="field">
+            <label class="label" for="doc-file">Load from file <span class="help">optional</span></label>
+            <InputFile id="doc-file" OnChange="LoadFileAsync" accept=".txt,.md,.markdown" disabled="@isBusy" />
+        </div>
+
+        <div class="field">
+            <label class="label" for="doc-content">Content <span class="help">@content.Length.ToString("N0", CultureInfo.InvariantCulture) chars</span></label>
+            <textarea id="doc-content" class="textarea" @bind="content" @bind:event="oninput" placeholder="Paste your document text here…" disabled="@isBusy"></textarea>
+        </div>
+
+        <h3 class="mt-2">Chunking settings</h3>
+        <div class="field">
+            <label class="label" for="strategy">Strategy</label>
+            <select id="strategy" class="select" @bind="chunking.Strategy" disabled="@isBusy">
+                <option value="@ChunkingStrategy.Sentence">Sentence-aware (recommended)</option>
+                <option value="@ChunkingStrategy.FixedSize">Fixed size</option>
+            </select>
+        </div>
+        <div class="field-row">
+            <div class="field">
+                <label class="label" for="size">Chunk size <span class="help">chars</span></label>
+                <input id="size" type="number" class="input" min="@ChunkingOptions.MinChunkSize" max="@ChunkingOptions.MaxChunkSize" step="50" @bind="chunking.ChunkSize" disabled="@isBusy" />
+            </div>
+            <div class="field">
+                <label class="label" for="overlap">Overlap <span class="help">chars</span></label>
+                <input id="overlap" type="number" class="input" min="0" step="10" @bind="chunking.ChunkOverlap" disabled="@isBusy" />
+            </div>
+        </div>
+        <p class="help">Tip: try the same document with different settings in the <a href="chunking-lab">Chunking Lab</a> first.</p>
+
+        <button class="btn btn-primary btn-lg" style="width:100%" @onclick="IngestAsync"
+                disabled="@(isBusy || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(content))">
+            @if (isBusy)
+            {
+                <span class="spinner"></span> <span>Indexing…</span>
+            }
+            else
+            {
+                <Icon Name="upload" /> <span>Add to knowledge base</span>
+            }
+        </button>
+
+        @if (lastResult is not null)
+        {
+            <div class="card card-flat mt-2">
+                <h4 class="mb-1">Last ingestion: @lastResult.Document.Title</h4>
+                <ul class="checklist stack-sm small">
+                    <li><Icon Name="check" /> Normalised to @lastResult.Document.Content.Length.ToString("N0", CultureInfo.InvariantCulture) characters</li>
+                    <li><Icon Name="check" /> Chunked into <strong>&nbsp;@lastResult.Chunks.Count&nbsp;</strong> chunks in @DisplayFormat.Duration(lastResult.ChunkingDuration)</li>
+                    <li><Icon Name="check" /> Embedded (@(lastResult.Chunks.FirstOrDefault()?.Embedding.Length ?? 0) dims) in @DisplayFormat.Duration(lastResult.EmbeddingDuration)</li>
+                    <li><Icon Name="check" /> Stored in the vector store</li>
+                </ul>
+                <a class="small" href="knowledge-base/@lastResult.Document.Id">Inspect its chunks and vectors →</a>
+            </div>
+        }
+    </div>
+
+    @* ---------- Document list ---------- *@
+    <div class="card">
+        <div class="row-between mb-1">
+            <h2 class="card-title mb-0"><Icon Name="database" /> Documents</h2>
+            <span class="badge">@documents.Count indexed</span>
+        </div>
+
+        @if (documents.Count == 0)
+        {
+            <EmptyState Title="The knowledge base is empty" IconName="database">
+                <p>Load the sample documents or add your own on the left.</p>
+                <button class="btn btn-primary" @onclick="LoadSamplesAsync" disabled="@isBusy"><Icon Name="refresh" /> Load sample documents</button>
+            </EmptyState>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr><th>Document</th><th>Chunks</th><th>Chunking</th><th class="actions">Actions</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var doc in documents)
+                        {
+                            <tr>
+                                <td>
+                                    <a href="knowledge-base/@doc.Id"><strong>@doc.Title</strong></a>
+                                    <div class="xsmall subtle">@doc.Source · @doc.Content.Length.ToString("N0", CultureInfo.InvariantCulture) chars</div>
+                                </td>
+                                <td><span class="badge badge-primary">@doc.ChunkCount</span></td>
+                                <td class="xsmall muted nowrap">@StrategyLabel(doc.Chunking.Strategy) · @doc.Chunking.ChunkSize / @doc.Chunking.ChunkOverlap</td>
+                                <td class="actions">
+                                    <a class="btn btn-sm btn-ghost" href="knowledge-base/@doc.Id" title="View chunks"><Icon Name="eye" Size="15" /></a>
+                                    <button class="btn btn-sm btn-ghost" title="Delete" @onclick="() => DeleteAsync(doc)" disabled="@isBusy"><Icon Name="trash" Size="15" /></button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="help mt-1 mb-0">Chunking column shows strategy · size / overlap used when the document was indexed.</p>
+        }
+    </div>
+</div>
+
+@code {
+    private const long MaxFileSize = 2 * 1024 * 1024;
+
+    private IReadOnlyList<SourceDocument> documents = [];
+    private ChunkingOptions chunking = new();
+    private string title = string.Empty;
+    private string content = string.Empty;
+    private string source = "Pasted text";
+
+    private IngestionResult? lastResult;
+    private bool isBusy;
+    private bool confirmClear;
+    private string? message;
+    private bool isError;
+
+    protected override void OnInitialized()
+    {
+        chunking = ChunkingDefaults.Value with { };
+        Refresh();
+    }
+
+    private void Refresh() => documents = DocumentStore.GetAll();
+
+    private async Task LoadFileAsync(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        var extension = Path.GetExtension(file.Name).ToLowerInvariant();
+        if (extension is not (".txt" or ".md" or ".markdown"))
+        {
+            ShowMessage("Only .txt and .md files are supported in Level 1.", error: true);
+            return;
+        }
+
+        if (file.Size > MaxFileSize)
+        {
+            ShowMessage("The file is larger than 2 MB.", error: true);
+            return;
+        }
+
+        using var reader = new StreamReader(file.OpenReadStream(MaxFileSize));
+        content = await reader.ReadToEndAsync();
+        source = $"Upload · {file.Name}";
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            title = Path.GetFileNameWithoutExtension(file.Name);
+        }
+    }
+
+    private async Task IngestAsync()
+    {
+        await RunBusyAsync(async () =>
+        {
+            lastResult = await Ingestion.IngestAsync(new IngestionRequest(title, content, source, chunking with { }));
+            ShowMessage($"\"{lastResult.Document.Title}\" was added with {lastResult.Chunks.Count} chunks.", error: false);
+            title = content = string.Empty;
+            source = "Pasted text";
+        });
+    }
+
+    private async Task LoadSamplesAsync()
+    {
+        await RunBusyAsync(async () =>
+        {
+            var added = await SampleLoader.LoadIntoKnowledgeBaseAsync();
+            ShowMessage(added == 0 ? "All sample documents are already loaded." : $"Loaded {added} sample documents.", error: false);
+        });
+    }
+
+    private async Task DeleteAsync(SourceDocument document)
+    {
+        await RunBusyAsync(async () =>
+        {
+            await Ingestion.DeleteAsync(document.Id);
+            ShowMessage($"\"{document.Title}\" was removed.", error: false);
+        });
+    }
+
+    private async Task ClearAllAsync()
+    {
+        if (!confirmClear)
+        {
+            confirmClear = true;
+            return;
+        }
+
+        await RunBusyAsync(async () =>
+        {
+            await Ingestion.ClearAsync();
+            lastResult = null;
+            ShowMessage("The knowledge base was cleared.", error: false);
+        });
+    }
+
+    /// <summary>Runs a knowledge-base operation with a busy indicator and user-friendly error reporting.</summary>
+    private async Task RunBusyAsync(Func<Task> operation)
+    {
+        isBusy = true;
+        confirmClear = false;
+        message = null;
+        try
+        {
+            await operation();
+        }
+        catch (ArgumentException ex)
+        {
+            ShowMessage(ex.Message, error: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            ShowMessage($"Could not reach the embedding provider ({Providers.EmbeddingProvider}): {ex.Message}", error: true);
+        }
+        finally
+        {
+            isBusy = false;
+            Refresh();
+        }
+    }
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+        isError = error;
+    }
+
+    private static string StrategyLabel(ChunkingStrategy strategy) =>
+        strategy == ChunkingStrategy.Sentence ? "Sentence" : "Fixed";
+}

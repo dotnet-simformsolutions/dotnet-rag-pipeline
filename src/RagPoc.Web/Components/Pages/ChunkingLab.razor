@@ -1,0 +1,171 @@
+@page "/chunking-lab"
+@using RagPoc.Core.Chunking
+@inject ITextChunkerFactory ChunkerFactory
+@inject SampleDocumentLoader SampleLoader
+@inject IOptions<ChunkingOptions> ChunkingDefaults
+
+<PageTitle>Chunking Lab · RAG.NET</PageTitle>
+
+<PageHeader Eyebrow="Phase 1 · Indexing → step 2" Title="Chunking Lab">
+    Chunking quality has a huge impact on retrieval quality. Change the strategy, chunk size and overlap and watch how
+    the text is split, live. Nothing here is stored. This page is a playground.
+</PageHeader>
+
+<Explainer Title="What to look for" Open="true">
+    <ul class="mb-0">
+        <li><strong>Small chunks</strong> (e.g. 150) are precise but lose context: a chunk may say "it is 24 days" without saying <em>what</em> is 24 days.</li>
+        <li><strong>Large chunks</strong> (e.g. 1500) keep context but mix several topics, which dilutes their embedding and wastes prompt tokens.</li>
+        <li><strong>Overlap</strong> (<mark>highlighted</mark>) repeats text across chunk boundaries so facts sitting on a boundary are not lost. The cost is redundancy.</li>
+        <li>Switch strategies: <strong>fixed size</strong> may cut sentences in half; <strong>sentence-aware</strong> always ends on a sentence boundary.</li>
+    </ul>
+</Explainer>
+
+<div class="grid-form">
+    <div class="card">
+        <h2 class="card-title"><Icon Name="sliders" /> Settings</h2>
+
+        <div class="field">
+            <label class="label" for="sample">Load a sample document</label>
+            <select id="sample" class="select" @onchange="LoadSample">
+                <option value="">Choose…</option>
+                @foreach (var sample in samples)
+                {
+                    <option value="@sample.FileName">@sample.Title</option>
+                }
+            </select>
+        </div>
+
+        <div class="field">
+            <label class="label">Strategy</label>
+            <div class="segmented">
+                <button class="@(options.Strategy == ChunkingStrategy.Sentence && !compare ? "active" : null)" @onclick="() => SetStrategy(ChunkingStrategy.Sentence)">Sentence-aware</button>
+                <button class="@(options.Strategy == ChunkingStrategy.FixedSize && !compare ? "active" : null)" @onclick="() => SetStrategy(ChunkingStrategy.FixedSize)">Fixed size</button>
+                <button class="@(compare ? "active" : null)" @onclick="EnableCompare">Compare both</button>
+            </div>
+        </div>
+
+        <div class="field">
+            <label class="label" for="size">Chunk size <span class="value">@options.ChunkSize chars</span></label>
+            <input id="size" type="range" min="100" max="2000" step="50" @bind="options.ChunkSize" @bind:event="oninput" @bind:after="Recompute" />
+            <span class="help">≈ @(options.ChunkSize / 4) tokens per chunk (rule of thumb: 1 token ≈ 4 characters).</span>
+        </div>
+
+        <div class="field">
+            <label class="label" for="overlap">Overlap <span class="value">@options.ChunkOverlap chars (@OverlapPercent%)</span></label>
+            <input id="overlap" type="range" min="0" max="500" step="10" @bind="options.ChunkOverlap" @bind:event="oninput" @bind:after="Recompute" />
+        </div>
+
+        <div class="field mb-0">
+            <label class="label" for="text">Text <span class="help">@text.Length.ToString("N0", CultureInfo.InvariantCulture) chars</span></label>
+            <textarea id="text" class="textarea" style="min-height:300px" @bind="text" @bind:event="oninput" @bind:after="Recompute"></textarea>
+        </div>
+    </div>
+
+    <div>
+        @if (error is not null)
+        {
+            <div class="alert alert-warning"><Icon Name="alert" /><div>@error</div></div>
+        }
+
+        @if (compare)
+        {
+            <div class="grid-2">
+                <div>@RenderResult("Sentence-aware", sentenceChunks)</div>
+                <div>@RenderResult("Fixed size", fixedChunks)</div>
+            </div>
+        }
+        else
+        {
+            @RenderResult(options.Strategy == ChunkingStrategy.Sentence ? "Sentence-aware" : "Fixed size", options.Strategy == ChunkingStrategy.Sentence ? sentenceChunks : fixedChunks)
+        }
+    </div>
+</div>
+
+@code {
+    private IReadOnlyList<SampleDocument> samples = [];
+    private ChunkingOptions options = new();
+    private string text = string.Empty;
+    private string normalizedText = string.Empty;
+    private bool compare;
+    private string? error;
+
+    private IReadOnlyList<TextChunk> sentenceChunks = [];
+    private IReadOnlyList<TextChunk> fixedChunks = [];
+
+    private int OverlapPercent => options.ChunkSize == 0 ? 0 : options.ChunkOverlap * 100 / options.ChunkSize;
+
+    protected override async Task OnInitializedAsync()
+    {
+        options = ChunkingDefaults.Value with { };
+        samples = await SampleLoader.GetSamplesAsync();
+        text = samples.FirstOrDefault()?.Content ?? "Paste some text here to see how it is chunked.";
+        Recompute();
+    }
+
+    private void LoadSample(ChangeEventArgs e)
+    {
+        var sample = samples.FirstOrDefault(s => s.FileName == e.Value?.ToString());
+        if (sample is not null)
+        {
+            text = sample.Content;
+            Recompute();
+        }
+    }
+
+    private void SetStrategy(ChunkingStrategy strategy)
+    {
+        compare = false;
+        options.Strategy = strategy;
+        Recompute();
+    }
+
+    private void EnableCompare()
+    {
+        compare = true;
+        Recompute();
+    }
+
+    private void Recompute()
+    {
+        error = null;
+        normalizedText = TextNormalizer.Normalize(text);
+        try
+        {
+            sentenceChunks = ChunkerFactory.Resolve(ChunkingStrategy.Sentence).Chunk(normalizedText, options);
+            fixedChunks = ChunkerFactory.Resolve(ChunkingStrategy.FixedSize).Chunk(normalizedText, options);
+        }
+        catch (ArgumentException ex)
+        {
+            error = ex.Message;
+            sentenceChunks = fixedChunks = [];
+        }
+    }
+
+    private RenderFragment RenderResult(string label, IReadOnlyList<TextChunk> chunks) => __builder =>
+    {
+        var stored = chunks.Sum(c => c.Length);
+        var redundancy = normalizedText.Length == 0 ? 0 : Math.Max(0, stored - normalizedText.Length) * 100.0 / normalizedText.Length;
+
+        <div class="card mb-2">
+            <div class="row-between">
+                <h2 class="card-title mb-0"><Icon Name="scissors" /> @label</h2>
+                <span class="badge badge-primary">@chunks.Count chunks</span>
+            </div>
+            <div class="row mt-1 small muted">
+                <span>avg <strong>@(chunks.Count == 0 ? 0 : (int)chunks.Average(c => c.Length))</strong> chars</span> ·
+                <span>min <strong>@(chunks.Count == 0 ? 0 : chunks.Min(c => c.Length))</strong></span> ·
+                <span>max <strong>@(chunks.Count == 0 ? 0 : chunks.Max(c => c.Length))</strong></span> ·
+                <span title="Extra characters stored because of overlap">redundancy <strong>@redundancy.ToString("F0", CultureInfo.InvariantCulture)%</strong></span>
+            </div>
+        </div>
+        <div class="chunk-list">
+            @for (var i = 0; i < chunks.Count; i++)
+            {
+                var chunk = chunks[i];
+                var previous = i > 0 ? chunks[i - 1] : null;
+                <ChunkCard Index="chunk.Index" Text="@chunk.Text" StartOffset="chunk.StartOffset" EndOffset="chunk.EndOffset"
+                           OverlapLength="DisplayFormat.OverlapLength(previous, chunk)" />
+            }
+        </div>
+    };
+}

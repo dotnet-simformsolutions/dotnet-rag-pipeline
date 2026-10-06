@@ -1,0 +1,56 @@
+using RagPoc.Core.Models;
+using RagPoc.Core.Storage;
+
+namespace RagPoc.Tests.Storage;
+
+public class InMemoryVectorStoreTests
+{
+    private static readonly Guid DocA = Guid.NewGuid();
+    private static readonly Guid DocB = Guid.NewGuid();
+
+    private static DocumentChunk Chunk(Guid documentId, int index, params float[] vector) =>
+        new(Guid.NewGuid(), documentId, $"Doc {documentId}", index, $"chunk {index}", 0, 7, vector);
+
+    [Fact]
+    public async Task Search_returns_the_top_k_most_similar_chunks_in_order()
+    {
+        var store = new InMemoryVectorStore();
+        await store.UpsertAsync(
+        [
+            Chunk(DocA, 0, 1f, 0f),
+            Chunk(DocA, 1, 0.7f, 0.7f),
+            Chunk(DocB, 0, 0f, 1f),
+        ]);
+
+        var hits = await store.SearchAsync(new float[] { 1f, 0.1f }, topK: 2);
+
+        Assert.Equal(2, hits.Count);
+        Assert.Equal(0, hits[0].Chunk.Index);
+        Assert.Equal(DocA, hits[0].Chunk.DocumentId);
+        Assert.True(hits[0].Score > hits[1].Score);
+    }
+
+    [Fact]
+    public async Task Deleting_a_document_removes_only_its_chunks()
+    {
+        var store = new InMemoryVectorStore();
+        await store.UpsertAsync([Chunk(DocA, 0, 1f, 0f), Chunk(DocA, 1, 1f, 1f), Chunk(DocB, 0, 0f, 1f)]);
+
+        await store.DeleteByDocumentAsync(DocA);
+
+        Assert.Equal(1, store.Count);
+        Assert.Empty(await store.GetByDocumentAsync(DocA));
+        Assert.Single(await store.GetByDocumentAsync(DocB));
+    }
+
+    [Fact]
+    public async Task Chunks_of_a_document_are_returned_in_index_order()
+    {
+        var store = new InMemoryVectorStore();
+        await store.UpsertAsync([Chunk(DocA, 2, 1f), Chunk(DocA, 0, 1f), Chunk(DocA, 1, 1f)]);
+
+        var chunks = await store.GetByDocumentAsync(DocA);
+
+        Assert.Equal([0, 1, 2], chunks.Select(c => c.Index));
+    }
+}

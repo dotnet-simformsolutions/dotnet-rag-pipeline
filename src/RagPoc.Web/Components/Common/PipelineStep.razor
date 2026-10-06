@@ -1,0 +1,44 @@
+<section class="step step-@Status.ToString().ToLowerInvariant()">
+    <div class="step-marker">
+        @switch (Status)
+        {
+            case StepStatus.Done:
+                <Icon Name="check" />
+                break;
+            case StepStatus.Failed:
+                <Icon Name="x" />
+                break;
+            case StepStatus.Running:
+                <span class="spinner"></span>
+                break;
+            default:
+                @Number
+                break;
+        }
+    </div>
+    <div class="step-card">
+        <div class="step-head">
+            <div>
+                <h3>@Title</h3>
+                <p>@Description</p>
+            </div>
+            @if (Duration is { } duration)
+            {
+                <span class="badge" title="How long this step took"><Icon Name="clock" Size="13" /> @DisplayFormat.Duration(duration)</span>
+            }
+        </div>
+        @if (ChildContent is not null && Status is not StepStatus.Pending)
+        {
+            <div class="step-body">@ChildContent</div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public int Number { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string? Description { get; set; }
+    [Parameter] public StepStatus Status { get; set; }
+    [Parameter] public TimeSpan? Duration { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

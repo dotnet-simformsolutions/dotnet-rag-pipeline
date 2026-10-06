@@ -1,0 +1,26 @@
+<header class="page-header">
+    <div class="page-header-row">
+        <div>
+            @if (!string.IsNullOrEmpty(Eyebrow))
+            {
+                <div class="eyebrow">@Eyebrow</div>
+            }
+            <h1>@Title</h1>
+            @if (ChildContent is not null)
+            {
+                <p class="lead">@ChildContent</p>
+            }
+        </div>
+        @if (Actions is not null)
+        {
+            <div class="row">@Actions</div>
+        }
+    </div>
+</header>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string? Eyebrow { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public RenderFragment? Actions { get; set; }
+}

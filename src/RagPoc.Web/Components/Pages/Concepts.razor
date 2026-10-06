@@ -1,0 +1,263 @@
+@page "/concepts"
+
+<PageTitle>RAG Concepts · RAG.NET</PageTitle>
+
+<PageHeader Eyebrow="Theory" Title="RAG concepts, step by step">
+    Everything you need to understand how this POC works, from the big idea down to cosine similarity. Each section
+    links to the page where you can try the concept yourself.
+</PageHeader>
+
+<div class="concepts-layout">
+    <nav class="toc" aria-label="Table of contents">
+        <div class="toc-title">On this page</div>
+        @foreach (var (id, title) in Sections)
+        {
+            <a href="concepts#@id">@title</a>
+        }
+    </nav>
+
+    <div>
+        <section id="what-is-rag" class="card concept">
+            <h2><span class="concept-num">1</span> What is RAG?</h2>
+            <p>
+                <strong>Retrieval-Augmented Generation</strong> combines a <strong>search system</strong> with a
+                <strong>large language model (LLM)</strong>. Instead of asking the model to answer from memory, we first
+                <em>retrieve</em> relevant passages from our own documents, <em>augment</em> the prompt with them, and then
+                let the model <em>generate</em> an answer based on that context.
+            </p>
+            <div class="callout"><Icon Name="info" /><div>Think of it as an <strong>open-book exam</strong>: the LLM is a smart student, and retrieval hands it the right pages of the book before it answers.</div></div>
+            <p>A RAG system has two phases:</p>
+            <ul>
+                <li><strong>Indexing (offline):</strong> load → chunk → embed → store. Done once per document.</li>
+                <li><strong>Querying (online):</strong> embed the question → retrieve similar chunks → build the prompt → generate. Done for every question.</li>
+            </ul>
+            <p class="mb-0"><strong>RAG vs fine-tuning:</strong> fine-tuning changes the model's weights (expensive, slow to update, no citations).
+                RAG leaves the model untouched and changes what it <em>reads</em>, so updating knowledge is as simple as adding a document.</p>
+        </section>
+
+        <section id="ingestion" class="card concept">
+            <h2><span class="concept-num">2</span> Documents & ingestion</h2>
+            <p>
+                Ingestion turns raw content into something searchable. Real systems load PDFs, Word files, web pages,
+                databases and more. Level 1 accepts plain text and Markdown. Before chunking, text is <strong>normalised</strong>
+                (unified line endings, collapsed blank lines) so chunk offsets are stable and predictable.
+            </p>
+            <p class="mb-0">Code: <code>DocumentIngestionService</code> orchestrates <em>normalise → chunk → embed (in batches of 32) → store</em>, and records how long each step took. <a href="knowledge-base">Try it in the Knowledge Base →</a></p>
+        </section>
+
+        <section id="chunking" class="card concept">
+            <h2><span class="concept-num">3</span> Chunking</h2>
+            <p>
+                Documents are split into small passages called <strong>chunks</strong>. We embed and retrieve chunks, not whole documents, because:
+            </p>
+            <ul>
+                <li>An embedding of a long document blurs many topics together, so precise matches get lost.</li>
+                <li>LLM context windows are limited (and tokens cost money), so we only send the most relevant pieces.</li>
+                <li>Smaller units make citations precise ("chunk 3 of the Leave Policy").</li>
+            </ul>
+            <h4>Strategies implemented here</h4>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Strategy</th><th>How it works</th><th>Pros</th><th>Cons</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>Fixed size</strong></td>
+                            <td>Windows of N characters, snapped to word boundaries.</td>
+                            <td>Simple, predictable chunk sizes.</td>
+                            <td>Can cut a sentence (and its meaning) in half.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Sentence-aware</strong></td>
+                            <td>Packs whole sentences until the size limit is reached.</td>
+                            <td>Chunks are coherent and readable.</td>
+                            <td>Chunk sizes vary; very long sentences need a fallback.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <h4 class="mt-2">Chunk size & overlap</h4>
+            <ul>
+                <li><strong>Chunk size</strong>: too small and chunks lose context ("it is 24 days", but what is?); too large and retrieval becomes imprecise. 300–1,000 characters is a common starting range.</li>
+                <li><strong>Overlap</strong>: repeating the end of one chunk at the start of the next keeps information that sits on a boundary retrievable. 10–20% of the chunk size is typical. Overlap adds redundancy (more vectors to store).</li>
+            </ul>
+            <p class="mb-0"><a href="chunking-lab">Experiment in the Chunking Lab →</a></p>
+        </section>
+
+        <section id="embeddings" class="card concept">
+            <h2><span class="concept-num">4</span> Embeddings</h2>
+            <p>
+                An <strong>embedding</strong> is a list of numbers (a vector) that represents the meaning of a text. An embedding
+                model is trained so that texts with similar meaning get vectors that point in similar directions. Typical
+                models produce 384 to 3,072 dimensions.
+            </p>
+            <div class="formula">"How many vacation days do I get?" → [0.021, -0.113, 0.087, …, 0.004]</div>
+            <div class="grid-2">
+                <div class="card card-flat">
+                    <h4>Lexical (this POC's offline embedder)</h4>
+                    <p class="small mb-0">Feature hashing: each word and word pair is hashed into one of 1,024 dimensions. Texts that share <em>words</em> score high. Zero setup, but it does not know that "vacation" means "annual leave".</p>
+                </div>
+                <div class="card card-flat">
+                    <h4>Semantic (neural models)</h4>
+                    <p class="small mb-0">Models like <code>nomic-embed-text</code> (Ollama), OpenAI <code>text-embedding-3</code> or Voyage AI learn meaning from huge corpora. Synonyms and paraphrases land close together.</p>
+                </div>
+            </div>
+            <div class="callout mt-2"><Icon Name="alert" /><div><strong>Golden rule:</strong> documents and questions must be embedded with the <strong>same model</strong>. Vectors from different models live in different spaces and cannot be compared. Switching models means re-indexing everything.</div></div>
+            <p class="mb-0">Code: the pipeline only depends on <code>IEmbeddingGenerator&lt;string, Embedding&lt;float&gt;&gt;</code> from <em>Microsoft.Extensions.AI</em>, so the model is a configuration choice.</p>
+        </section>
+
+        <section id="vector-store" class="card concept">
+            <h2><span class="concept-num">5</span> Vector stores</h2>
+            <p>
+                A <strong>vector store</strong> keeps each chunk's vector alongside its text and metadata, and answers the question
+                "which stored vectors are closest to this query vector?"
+            </p>
+            <ul>
+                <li><strong>This POC:</strong> <code>InMemoryVectorStore</code> does an <em>exact</em> brute-force scan of every vector using SIMD-accelerated <code>TensorPrimitives</code>. Perfect for thousands of chunks, lost on restart.</li>
+                <li><strong>Production:</strong> vector databases (Qdrant, Azure AI Search, pgvector, Milvus, Pinecone, Redis) persist data and use <em>approximate nearest neighbour</em> (ANN) indexes such as HNSW to search millions of vectors in milliseconds.</li>
+            </ul>
+            <p class="mb-0">Because the pipeline depends on <code>IVectorStore</code>, swapping in a real database later is an infrastructure change only.</p>
+        </section>
+
+        <section id="similarity" class="card concept">
+            <h2><span class="concept-num">6</span> Similarity search, Top-K & thresholds</h2>
+            <p>The closeness of two vectors is measured with <strong>cosine similarity</strong>, the cosine of the angle between them:</p>
+            <div class="formula">cos(θ) = (A · B) / (‖A‖ × ‖B‖)</div>
+            <ul>
+                <li><strong>1.0</strong>: same direction (same meaning) · <strong>0</strong>: unrelated · negative: opposite (rare for text).</li>
+                <li>For normalised vectors (length 1) cosine similarity equals the plain dot product, which is why many stores normalise up front.</li>
+                <li><strong>Top-K</strong>: we keep the K best-scoring chunks. Too few and you may miss the answer; too many and you add noise and cost.</li>
+                <li><strong>Minimum score</strong>: chunks below the threshold are dropped even if they are in the top K. Good thresholds depend on the embedding model: lexical scores are lower than neural ones.</li>
+            </ul>
+            <p class="mb-0"><a href="search-lab">See real scores in the Retrieval Lab →</a></p>
+        </section>
+
+        <section id="augmentation" class="card concept">
+            <h2><span class="concept-num">7</span> Prompt augmentation & grounding</h2>
+            <p>The retrieved chunks are inserted into a prompt template. This POC uses a system prompt with strict rules and numbered passages:</p>
+            <CodeBlock Code="@PromptExample" />
+            <ul>
+                <li><strong>Grounding</strong>: "answer ONLY from the context" keeps the model from using (possibly wrong) general knowledge.</li>
+                <li><strong>Citations</strong>: numbered passages let the model cite <code>[1]</code>, <code>[2]</code> and let users verify claims.</li>
+                <li><strong>Graceful "I don't know"</strong>: an explicit fallback answer when the context is insufficient. This is the single most effective anti-hallucination instruction.</li>
+            </ul>
+            <p class="mb-0">Code: <code>RagPromptBuilder</code>. The full prompt is shown on the <a href="ask">Ask page</a> for every question.</p>
+        </section>
+
+        <section id="generation" class="card concept">
+            <h2><span class="concept-num">8</span> Generation</h2>
+            <p>
+                The augmented prompt is sent to an LLM through <code>IChatClient</code>. The answer is <strong>streamed</strong> token by
+                token, so users see output immediately (watch the <em>time to first token</em> on the Ask page).
+            </p>
+            <ul>
+                <li><strong>Offline</strong>: an extractive stand-in that picks the best-matching sentences. No reasoning, but it shows the pipeline end to end.</li>
+                <li><strong>Ollama</strong>: open-weight models such as Llama 3.2 running on your machine.</li>
+                <li><strong>Claude (Anthropic)</strong>: called through the official Anthropic .NET SDK's <code>IChatClient</code> adapter.</li>
+            </ul>
+            <p class="mb-0"><strong>Tokens & context window:</strong> every model has a maximum input size. Chunk size × Top-K + prompt must fit, and every token costs time and money, which is why retrieval quality matters so much.</p>
+        </section>
+
+        <section id="hallucinations" class="card concept">
+            <h2><span class="concept-num">9</span> Hallucinations & failure modes</h2>
+            <p>RAG reduces hallucinations but does not remove them. When an answer is wrong, find out which step failed:</p>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Symptom</th><th>Likely cause</th><th>Fix (level)</th></tr></thead>
+                    <tbody>
+                        <tr><td>Right chunk not retrieved</td><td>Weak embeddings, bad chunking, vocabulary mismatch</td><td>Semantic model (1), hybrid search (2), query rewriting (3)</td></tr>
+                        <tr><td>Right chunk retrieved but ranked low</td><td>Similarity ≠ relevance</td><td>Re-ranking (2)</td></tr>
+                        <tr><td>Answer uses outside knowledge</td><td>Weak grounding instructions</td><td>Stricter prompt, citation checks (1/3)</td></tr>
+                        <tr><td>Answer misses half the facts</td><td>Information split across chunks</td><td>Overlap, larger or parent chunks (1/2)</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section id="code-map" class="card concept">
+            <h2><span class="concept-num">10</span> How concepts map to code</h2>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Concept</th><th>Abstraction</th><th>Implementation(s)</th><th>Project</th></tr></thead>
+                    <tbody>
+                        <tr><td>Chunking</td><td><code>ITextChunker</code></td><td><code>FixedSizeChunker</code>, <code>SentenceChunker</code></td><td>Core</td></tr>
+                        <tr><td>Embeddings</td><td><code>IEmbeddingGenerator</code></td><td><code>LocalHashingEmbeddingGenerator</code>, Ollama</td><td>Infrastructure</td></tr>
+                        <tr><td>Vector store</td><td><code>IVectorStore</code></td><td><code>InMemoryVectorStore</code></td><td>Core</td></tr>
+                        <tr><td>Similarity</td><td>n/a</td><td><code>VectorMath.CosineSimilarity</code></td><td>Core</td></tr>
+                        <tr><td>Augmentation</td><td><code>IPromptBuilder</code></td><td><code>RagPromptBuilder</code></td><td>Core</td></tr>
+                        <tr><td>Generation</td><td><code>IChatClient</code></td><td><code>OfflineExtractiveChatClient</code>, Ollama, Anthropic</td><td>Infrastructure</td></tr>
+                        <tr><td>Indexing pipeline</td><td><code>IDocumentIngestionService</code></td><td><code>DocumentIngestionService</code></td><td>Core</td></tr>
+                        <tr><td>Query pipeline</td><td><code>IRagPipeline</code></td><td><code>RagPipeline</code></td><td>Core</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section id="roadmap" class="card concept">
+            <h2><span class="concept-num">11</span> Roadmap: intermediate & advanced RAG</h2>
+            <p>Level 1 is the foundation. These concepts build on it and are candidates for the next iterations of this POC:</p>
+            <div class="grid-2">
+                <div>
+                    <div class="roadmap-level badge badge-info">Level 2 · Intermediate</div>
+                    <ul class="checklist todo stack-sm mt-1">
+                        <li><Icon Name="arrow-right" /> PDF / DOCX / HTML document loaders</li>
+                        <li><Icon Name="arrow-right" /> Metadata & filtered search (by document, date, tag)</li>
+                        <li><Icon Name="arrow-right" /> Persistent vector database (Qdrant / pgvector / Azure AI Search)</li>
+                        <li><Icon Name="arrow-right" /> Hybrid search: BM25 keywords + vectors with Reciprocal Rank Fusion</li>
+                        <li><Icon Name="arrow-right" /> Re-ranking with a cross-encoder or LLM judge</li>
+                        <li><Icon Name="arrow-right" /> Conversational RAG with chat history</li>
+                        <li><Icon Name="arrow-right" /> Semantic and parent-document chunking</li>
+                    </ul>
+                </div>
+                <div>
+                    <div class="roadmap-level badge badge-warning">Level 3 · Advanced</div>
+                    <ul class="checklist todo stack-sm mt-1">
+                        <li><Icon Name="arrow-right" /> Query rewriting, multi-query & HyDE</li>
+                        <li><Icon Name="arrow-right" /> Contextual compression & MMR diversity</li>
+                        <li><Icon Name="arrow-right" /> Evaluation: faithfulness, relevance, recall@K</li>
+                        <li><Icon Name="arrow-right" /> Semantic caching of answers</li>
+                        <li><Icon Name="arrow-right" /> Guardrails & prompt-injection defence</li>
+                        <li><Icon Name="arrow-right" /> Agentic RAG with tool calling</li>
+                        <li><Icon Name="arrow-right" /> GraphRAG & observability with OpenTelemetry</li>
+                    </ul>
+                </div>
+            </div>
+        </section>
+    </div>
+</div>
+
+@code {
+    private static readonly (string Id, string Title)[] Sections =
+    [
+        ("what-is-rag", "1. What is RAG?"),
+        ("ingestion", "2. Ingestion"),
+        ("chunking", "3. Chunking"),
+        ("embeddings", "4. Embeddings"),
+        ("vector-store", "5. Vector stores"),
+        ("similarity", "6. Similarity search"),
+        ("augmentation", "7. Augmentation"),
+        ("generation", "8. Generation"),
+        ("hallucinations", "9. Failure modes"),
+        ("code-map", "10. Concepts → code"),
+        ("roadmap", "11. Roadmap"),
+    ];
+
+    private const string PromptExample =
+        """
+        SYSTEM: You are a helpful assistant that answers questions using ONLY the information
+                in the provided context. Cite every fact with [n]. If the context does not
+                contain the answer, reply exactly: "I couldn't find the answer to that in the
+                knowledge base."
+
+        USER:   Answer the question using the context below.
+
+                <context>
+                [1] Source: Northwind Labs – Leave Policy (chunk 2)
+                Every full-time employee receives 24 days of paid annual leave per calendar year…
+
+                [2] Source: Northwind Labs – Leave Policy (chunk 3)
+                Up to 5 unused annual leave days may be carried over into the next year…
+                </context>
+
+                Question: How many vacation days do I get?
+        """;
+}

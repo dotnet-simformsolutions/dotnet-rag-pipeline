@@ -1,0 +1,20 @@
+@* Visualises a cosine-similarity score, with an optional marker for the minimum-score threshold. *@
+<div class="score" title="Cosine similarity: @DisplayFormat.Score(Score)">
+    <div class="score-track">
+        <div class="score-fill @(Passed ? string.Empty : "is-below")" style="width: @DisplayFormat.Css(Percent(Score))%"></div>
+        @if (Threshold is { } threshold)
+        {
+            <div class="score-threshold" style="left: @DisplayFormat.Css(Percent(threshold))%" title="Minimum score: @DisplayFormat.Score(threshold)"></div>
+        }
+    </div>
+    <span class="score-value">@DisplayFormat.Score(Score)</span>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public float Score { get; set; }
+    [Parameter] public float? Threshold { get; set; }
+
+    private bool Passed => Threshold is null || Score >= Threshold;
+
+    private static double Percent(float value) => Math.Clamp(value, 0f, 1f) * 100;
+}

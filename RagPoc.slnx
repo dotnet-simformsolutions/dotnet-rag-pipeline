@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RagPoc.Core/RagPoc.Core.csproj" />
+    <Project Path="src/RagPoc.Infrastructure/RagPoc.Infrastructure.csproj" />
+    <Project Path="src/RagPoc.Web/RagPoc.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RagPoc.Tests/RagPoc.Tests.csproj" />
+  </Folder>
+</Solution>

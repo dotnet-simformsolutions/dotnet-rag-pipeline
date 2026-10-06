@@ -1,0 +1,41 @@
+@inherits LayoutComponentBase
+@inject AiProviderInfo Providers
+
+<div class="app-shell">
+    <aside class="sidebar">
+        <a class="brand" href="">
+            <span class="brand-logo"><Icon Name="layers" Size="20" /></span>
+            <span>
+                <strong>RAG.NET</strong>
+                <small>Learning POC · Level 1: Basics</small>
+            </span>
+        </a>
+
+        <NavMenu />
+
+        <div class="sidebar-footer">
+            <div class="footer-title">Active providers</div>
+            <div class="provider-line" title="@Providers.EmbeddingDescription">
+                <span class="dot @(Providers.IsEmbeddingSemantic ? "dot-green" : "dot-amber")"></span>
+                Embeddings: <strong>@Providers.EmbeddingProvider</strong>
+            </div>
+            <div class="provider-line" title="@Providers.ChatDescription">
+                <span class="dot @(Providers.IsChatLlm ? "dot-green" : "dot-amber")"></span>
+                Generation: <strong>@Providers.ChatProvider</strong>
+            </div>
+            <a class="xsmall mt-1" style="display:inline-block" href="configuration">How to switch providers →</a>
+        </div>
+    </aside>
+
+    <main class="main">
+        <div class="content">
+            @Body
+        </div>
+    </main>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">✕</span>
+</div>

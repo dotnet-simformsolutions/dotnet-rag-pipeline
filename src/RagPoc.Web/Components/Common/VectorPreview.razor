@@ -1,0 +1,63 @@
+@using RagPoc.Core.Retrieval
+@* Shows what an embedding actually is: a long list of numbers. Bars show the first few dimensions. *@
+<div class="vector">
+    <div class="vector-stats">
+        <span><strong>@Vector.Length</strong> dimensions</span>
+        <span>length ‖v‖ = <strong>@magnitude.ToString("F3", CultureInfo.InvariantCulture)</strong></span>
+        <span><strong>@nonZeroCount</strong> non-zero values</span>
+        <span class="subtle">showing first @shown.Length</span>
+    </div>
+    <div class="vector-bars">
+        @for (var i = 0; i < shown.Length; i++)
+        {
+            var value = shown[i];
+            <div class="vbar @(value >= 0 ? "pos" : "neg")" title="dim[@i] = @value.ToString("F4", CultureInfo.InvariantCulture)">
+                <span style="height: @DisplayFormat.Css(BarHeight(value))%"></span>
+            </div>
+        }
+    </div>
+    <code class="vector-values">[@string.Join(", ", shown.Take(8).Select(v => v.ToString("F3", CultureInfo.InvariantCulture))), … ]</code>
+    @if (largest.Length > 0)
+    {
+        <div class="vector-top" title="The dimensions with the biggest absolute values carry most of this vector's direction">
+            <span class="subtle">Strongest dimensions:</span>
+            @foreach (var (index, value) in largest)
+            {
+                <span class="badge">d@(index) = @value.ToString("+0.000;-0.000", CultureInfo.InvariantCulture)</span>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ReadOnlyMemory<float> Vector { get; set; }
+    [Parameter] public int Dimensions { get; set; } = 48;
+
+    private float[] shown = [];
+    private float maxAbs;
+    private float magnitude;
+    private int nonZeroCount;
+    private (int Index, float Value)[] largest = [];
+
+    private const int LargestCount = 6;
+
+    protected override void OnParametersSet()
+    {
+        var span = Vector.Span;
+        shown = span[..Math.Min(Dimensions, span.Length)].ToArray();
+        maxAbs = shown.Length == 0 ? 0f : shown.Max(MathF.Abs);
+        magnitude = VectorMath.Magnitude(span);
+        nonZeroCount = span.Length - span.Count(0f);
+
+        // Sparse vectors (like the offline hashing embedder's) are mostly zeros, so also list the strongest dimensions.
+        largest = span.ToArray()
+            .Select((value, index) => (Index: index, Value: value))
+            .Where(x => x.Value != 0f)
+            .OrderByDescending(x => MathF.Abs(x.Value))
+            .Take(LargestCount)
+            .ToArray();
+    }
+
+    /// <summary>Bar height as a percentage of the track (50% = the largest value shown).</summary>
+    private double BarHeight(float value) => maxAbs == 0f ? 0 : MathF.Abs(value) / maxAbs * 50;
+}

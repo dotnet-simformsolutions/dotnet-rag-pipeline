@@ -1,0 +1,14 @@
+<div class="empty">
+    <Icon Name="@IconName" Size="36" />
+    <h3>@Title</h3>
+    @if (ChildContent is not null)
+    {
+        <div class="muted">@ChildContent</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string IconName { get; set; } = "info";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

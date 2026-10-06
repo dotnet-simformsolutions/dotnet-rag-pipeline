@@ -1,0 +1,12 @@
+@* A collapsible "how does this work?" panel. Uses native <details>, so no JS or state is needed. *@
+<details class="explainer" open="@Open">
+    <summary><Icon Name="@IconName" /> <span>@Title</span></summary>
+    <div class="explainer-body">@ChildContent</div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string IconName { get; set; } = "info";
+    [Parameter] public bool Open { get; set; } = true;
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

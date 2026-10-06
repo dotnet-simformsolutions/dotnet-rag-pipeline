@@ -1,0 +1,27 @@
+@page "/Error"
+@using System.Diagnostics
+
+<PageTitle>Error · RAG.NET</PageTitle>
+
+<div class="alert alert-danger">
+    <Icon Name="alert" />
+    <div>
+        <h2 class="mb-1">An error occurred while processing your request.</h2>
+        @if (ShowRequestId)
+        {
+            <p><strong>Request ID:</strong> <code>@RequestId</code></p>
+        }
+        <p>Run the app in the <strong>Development</strong> environment to see detailed error information.</p>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private string? RequestId { get; set; }
+    private bool ShowRequestId => !string.IsNullOrEmpty(RequestId);
+
+    protected override void OnInitialized() =>
+        RequestId = Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

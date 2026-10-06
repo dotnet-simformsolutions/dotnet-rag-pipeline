@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    RagPoc.Core: the provider-agnostic heart of the RAG pipeline.
+    Depends only on Microsoft.Extensions.AI.Abstractions (IChatClient / IEmbeddingGenerator),
+    never on a concrete AI provider.
+  -->
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.10.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.12" />
+    <PackageReference Include="System.Numerics.Tensors" Version="10.0.12" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RagPoc.Tests" />
+  </ItemGroup>
+
+</Project>

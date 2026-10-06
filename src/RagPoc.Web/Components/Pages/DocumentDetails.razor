@@ -1,0 +1,93 @@
+@page "/knowledge-base/{Id:guid}"
+@inject IDocumentStore DocumentStore
+@inject IVectorStore VectorStore
+
+<PageTitle>@(document?.Title ?? "Document") · RAG.NET</PageTitle>
+
+@if (document is null)
+{
+    <EmptyState Title="Document not found" IconName="file">
+        <p>It may have been deleted, or the app restarted (the knowledge base lives in memory).</p>
+        <a class="btn btn-primary" href="knowledge-base">Back to the knowledge base</a>
+    </EmptyState>
+}
+else
+{
+    <PageHeader Eyebrow="Phase 1 · Indexing → inspect" Title="@document.Title">
+        <ChildContent>
+            This is what the RAG system actually stores for this document: a list of chunks, each with its exact position in
+            the source text and an embedding vector.
+        </ChildContent>
+        <Actions>
+            <a class="btn" href="knowledge-base">← All documents</a>
+        </Actions>
+    </PageHeader>
+
+    <div class="grid-4 mb-3">
+        <StatCard Label="Chunks" Value="@chunks.Count.ToString(CultureInfo.InvariantCulture)" IconName="scissors" />
+        <StatCard Label="Characters" Value="@document.Content.Length.ToString("N0", CultureInfo.InvariantCulture)" IconName="file" />
+        <StatCard Label="Avg. chunk size" Value="@AverageChunkSize" Hint="characters" IconName="layers" />
+        <StatCard Label="Vector dimensions" Value="@(chunks.FirstOrDefault()?.Embedding.Length.ToString(CultureInfo.InvariantCulture) ?? "-")" IconName="vector" />
+    </div>
+
+    <div class="card mb-3">
+        <div class="row-between">
+            <div class="row">
+                <span class="badge badge-primary">Strategy: @document.Chunking.Strategy</span>
+                <span class="badge">Size: @document.Chunking.ChunkSize chars</span>
+                <span class="badge">Overlap: @document.Chunking.ChunkOverlap chars</span>
+                <span class="badge">@document.Source</span>
+            </div>
+            <div class="segmented" role="group" aria-label="View">
+                <button class="@(view == View.Chunks ? "active" : null)" @onclick="() => view = View.Chunks">Chunks</button>
+                <button class="@(view == View.Vectors ? "active" : null)" @onclick="() => view = View.Vectors">Chunks + vectors</button>
+                <button class="@(view == View.Source ? "active" : null)" @onclick="() => view = View.Source">Original text</button>
+            </div>
+        </div>
+    </div>
+
+    @if (view == View.Source)
+    {
+        <div class="card">
+            <MarkdownView Markdown="@document.Content" />
+        </div>
+    }
+    else
+    {
+        <p class="help"><mark>Highlighted text</mark> at the start of a chunk is the overlap repeated from the previous chunk.</p>
+        <div class="chunk-list">
+            @for (var i = 0; i < chunks.Count; i++)
+            {
+                var chunk = chunks[i];
+                var previous = i > 0 ? chunks[i - 1] : null;
+                <ChunkCard Index="chunk.Index" Text="@chunk.Text" StartOffset="chunk.StartOffset" EndOffset="chunk.EndOffset"
+                           OverlapLength="DisplayFormat.OverlapLength(previous, chunk)">
+                    @if (view == View.Vectors)
+                    {
+                        <VectorPreview Vector="chunk.Embedding" />
+                    }
+                </ChunkCard>
+            }
+        </div>
+    }
+}
+
+@code {
+    private enum View { Chunks, Vectors, Source }
+
+    [Parameter] public Guid Id { get; set; }
+
+    private SourceDocument? document;
+    private IReadOnlyList<DocumentChunk> chunks = [];
+    private View view = View.Chunks;
+
+    private string AverageChunkSize => chunks.Count == 0
+        ? "-"
+        : chunks.Average(c => c.Text.Length).ToString("N0", CultureInfo.InvariantCulture);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        document = DocumentStore.GetById(Id);
+        chunks = document is null ? [] : await VectorStore.GetByDocumentAsync(Id);
+    }
+}
