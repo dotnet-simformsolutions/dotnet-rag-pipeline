@@ -1,0 +1,25 @@
+@* Shows a 0..1 relevance as a small bar and a percentage, coloured by match quality. *@
+<span class="relevance @Tier" title="@($"{Label}: {Percent}% of a perfect match")">
+    <span class="relevance-track"><span class="relevance-fill" style="width:@Percent%"></span></span>
+    <span class="relevance-value">@Percent%</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public float Value { get; set; }
+
+    private int Percent => (int)Math.Round(Math.Clamp(Value, 0f, 1f) * 100);
+
+    private string Tier => Value switch
+    {
+        >= 0.7f => "is-high",
+        >= 0.45f => "is-medium",
+        _ => "is-low",
+    };
+
+    private string Label => Value switch
+    {
+        >= 0.7f => "Strong match",
+        >= 0.45f => "Good match",
+        _ => "Partial match",
+    };
+}

@@ -9,11 +9,13 @@ namespace RagPoc.Core.Ingestion;
 
 /// <summary>
 /// The indexing pipeline: normalize → chunk → embed (in batches) → store.
+/// Chunks go to the vector store (for similarity search) and to the keyword index (for BM25 / hybrid search).
 /// </summary>
 public sealed partial class DocumentIngestionService(
     ITextChunkerFactory chunkerFactory,
     IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
     IVectorStore vectorStore,
+    IKeywordIndex keywordIndex,
     IDocumentStore documentStore,
     ILogger<DocumentIngestionService> logger) : IDocumentIngestionService
 {
@@ -44,6 +46,7 @@ public sealed partial class DocumentIngestionService(
             .ToList();
 
         await vectorStore.UpsertAsync(chunks, cancellationToken);
+        await keywordIndex.UpsertAsync(chunks, cancellationToken);
 
         var document = new SourceDocument(
             documentId, title, content, request.Source, DateTimeOffset.UtcNow, chunks.Count, request.Chunking);
@@ -56,12 +59,14 @@ public sealed partial class DocumentIngestionService(
     public async Task DeleteAsync(Guid documentId, CancellationToken cancellationToken = default)
     {
         await vectorStore.DeleteByDocumentAsync(documentId, cancellationToken);
+        await keywordIndex.DeleteByDocumentAsync(documentId, cancellationToken);
         documentStore.Remove(documentId);
     }
 
     public async Task ClearAsync(CancellationToken cancellationToken = default)
     {
         await vectorStore.ClearAsync(cancellationToken);
+        await keywordIndex.ClearAsync(cancellationToken);
         documentStore.Clear();
     }
 

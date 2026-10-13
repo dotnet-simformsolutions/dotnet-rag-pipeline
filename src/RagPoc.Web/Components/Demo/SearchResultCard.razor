@@ -1,0 +1,104 @@
+@inject DocumentViewerState Viewer
+
+@* One search result: where it comes from, how well it matches, the matching excerpt and why it ranked here. *@
+<article class="result-card">
+    <header class="result-head">
+        @if (Document is not null)
+        {
+            <FileBadge Document="Document" />
+        }
+        <div class="result-heading">
+            <button class="result-title" type="button" @onclick="Open">@Hit.Chunk.DocumentTitle</button>
+            <div class="result-meta">
+                Passage @(Hit.Chunk.Index + 1)@(Document is null ? null : $" of {Document.ChunkCount}")
+                @if (Hit.ExactPhrase)
+                {
+                    <span class="badge badge-success"><Icon Name="check" Size="12" /> Exact phrase</span>
+                }
+            </div>
+        </div>
+        <RelevanceMeter Value="Hit.Relevance" />
+    </header>
+
+    <p class="result-snippet">
+        @if (expanded)
+        {
+            <HighlightedText Segments="TextHighlighter.Segment(Hit.Chunk.Text, Hit.Highlights)" />
+        }
+        else
+        {
+            <HighlightedText Segments="snippet.Segments" StartsMidText="snippet.StartsMidText" EndsMidText="snippet.EndsMidText" />
+        }
+    </p>
+
+    <footer class="result-foot">
+        @if (Query.Terms.Count > 1)
+        {
+            <div class="term-chips" aria-label="Query words">
+                @foreach (var term in Query.Terms)
+                {
+                    var matched = Hit.MatchedTerms.Contains(term);
+                    <span class="term-chip @(matched ? "is-matched" : "is-missing")" title="@(matched ? "Found in this passage" : "Not in this passage")">
+                        @(labels.GetValueOrDefault(term, term))
+                    </span>
+                }
+            </div>
+        }
+        <div class="result-actions">
+            @if (snippet.StartsMidText || snippet.EndsMidText)
+            {
+                <button class="btn btn-sm btn-ghost" type="button" @onclick="() => expanded = !expanded">@(expanded ? "Show less" : "Full passage")</button>
+            }
+            <button class="btn btn-sm btn-ghost" type="button" @onclick="() => showWhy = !showWhy"><Icon Name="help" Size="14" /> Why this result?</button>
+            <a class="btn btn-sm btn-ghost" href="@AskLink"><Icon Name="sparkles" Size="14" /> Ask AI</a>
+            <button class="btn btn-sm" type="button" @onclick="Open"><Icon Name="external" Size="14" /> Open in document</button>
+        </div>
+    </footer>
+
+    @if (showWhy)
+    {
+        <div class="why">
+            <div class="why-row">
+                <span class="why-label">Keyword match (BM25)</span>
+                <span>@(Hit.KeywordRank is { } kr ? $"rank {kr} · score {Hit.KeywordScore:F2}" : "no query word in this passage")</span>
+            </div>
+            <div class="why-row">
+                <span class="why-label">Meaning (vector similarity)</span>
+                <span>@(Hit.SemanticRank is { } sr ? $"rank {sr} · cosine {Hit.SemanticScore:F3}" : $"cosine {Hit.SemanticScore:F3}, below the semantic threshold")</span>
+            </div>
+            <div class="why-row">
+                <span class="why-label">Query words found</span>
+                <span>@Hit.MatchedTerms.Count of @Query.Terms.Count</span>
+            </div>
+            <div class="why-row">
+                <span class="why-label">Exact phrase</span>
+                <span>@(Hit.ExactPhrase ? "yes" : "no")</span>
+            </div>
+            <p class="help mb-0 mt-1">
+                Signals are combined with Reciprocal Rank Fusion. <a href="learn/concepts">Learn how retrieval works →</a>
+            </p>
+        </div>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired] public SearchHit Hit { get; set; } = default!;
+    [Parameter, EditorRequired] public SearchQuery Query { get; set; } = default!;
+    [Parameter] public SourceDocument? Document { get; set; }
+
+    private Snippet snippet = new([], false, false);
+    private IReadOnlyDictionary<string, string> labels = new Dictionary<string, string>();
+    private bool expanded;
+    private bool showWhy;
+
+    private string AskLink =>
+        $"assistant?q={Uri.EscapeDataString(Query.Text)}&doc={Hit.Chunk.DocumentId}";
+
+    protected override void OnParametersSet()
+    {
+        snippet = TextHighlighter.BuildSnippet(Hit.Chunk.Text, Hit.Highlights, maxLength: 300);
+        labels = Query.GetTermLabels();
+    }
+
+    private void Open() => Viewer.Open(Hit.Chunk, Query);
+}

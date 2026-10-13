@@ -1,0 +1,505 @@
+@page "/"
+@implements IDisposable
+@inject IHybridSearchService SearchService
+@inject IDocumentStore Documents
+@inject IVectorStore VectorStore
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject AiProviderInfo Providers
+
+<PageTitle>@(IsIdle ? "Knowledge Hub · Search your documents" : $"{Q} · Knowledge Hub")</PageTitle>
+
+<section class="search-hero @(IsIdle ? null : "is-compact")">
+    @if (IsIdle)
+    {
+        <span class="hero-eyebrow"><Icon Name="sparkles" Size="14" /> Hybrid RAG search</span>
+        <h1>Find the exact answer in your documents</h1>
+        <p class="hero-lead">
+            Upload PDFs, Word files and notes, then search them like the web: exact words, <code>"quoted phrases"</code>,
+            typo-tolerant, ranked by keywords <em>and</em> meaning. Or let AI answer with citations.
+        </p>
+    }
+    else
+    {
+        <h1 class="sr-only">Search results for @Q</h1>
+    }
+
+    <form class="searchbox" role="search" @onsubmit="Submit">
+        <Icon Name="search" Size="20" Class="searchbox-icon" />
+        <input id="demo-search" type="search" class="searchbox-input" @bind="query" @bind:event="oninput" @bind:after="OnQueryTypedAsync"
+               placeholder="@(scopeDocument is null ? "Search your documents…" : $"Search in {scopeDocument.Title}…")"
+               autocomplete="off" spellcheck="false" aria-label="Search" />
+        @if (query.Length > 0)
+        {
+            <button type="button" class="searchbox-clear" @onclick="ClearAsync" aria-label="Clear search"><Icon Name="x" Size="16" /></button>
+        }
+        else
+        {
+            <kbd class="searchbox-kbd" title="Press / anywhere to search">/</kbd>
+        }
+        <button class="btn btn-primary searchbox-submit" type="submit">Search</button>
+    </form>
+
+    <div class="search-options">
+        <div class="segmented" role="group" aria-label="Search mode">
+            @foreach (var option in Enum.GetValues<SearchMode>())
+            {
+                <button type="button" class="@(mode == option ? "active" : null)" title="@ModeHint(option)" @onclick="() => SetModeAsync(option)">@option</button>
+            }
+        </div>
+
+        @if (scopeDocument is not null)
+        {
+            <span class="scope-chip">
+                <Icon Name="filter" Size="13" /> In <strong>@scopeDocument.Title</strong>
+                <button type="button" @onclick="() => SetScopeAsync(null)" aria-label="Search all documents"><Icon Name="x" Size="12" /></button>
+            </span>
+        }
+
+        <details class="search-tips">
+            <summary><Icon Name="help" Size="14" /> Search tips</summary>
+            <ul>
+                <li><code>"annual leave"</code>: exact phrase, word for word</li>
+                <li><code>leave -sick</code>: exclude passages containing a word</li>
+                <li><code>parentel leave</code>: typos are corrected automatically</li>
+                <li><strong>Hybrid</strong> combines exact words and meaning; <strong>Keyword</strong> uses exact words only; <strong>Semantic</strong> uses meaning only</li>
+                @if (Providers.IsChatLlm)
+                {
+                    <li>Press <kbd>Enter</kbd> to also get an AI answer; typing alone only shows matching passages</li>
+                }
+                else
+                {
+                    <li>Questions ending in <code>?</code> also get an AI answer</li>
+                }
+                <li>Press <kbd>/</kbd> anywhere to jump to the search box</li>
+            </ul>
+        </details>
+    </div>
+
+    @if (IsIdle)
+    {
+        <div class="chips hero-chips">
+            <span class="small subtle">Try:</span>
+            @foreach (var sample in SampleQueries)
+            {
+                <button class="chip" type="button" @onclick="() => SearchForAsync(sample)">@sample</button>
+            }
+        </div>
+    }
+</section>
+
+@if (error is not null)
+{
+    <div class="alert alert-danger"><Icon Name="alert" /><div><strong>Search failed.</strong> @error</div></div>
+}
+
+@if (IsIdle)
+{
+    <section class="feature-row">
+        <div class="feature-tile">
+            <span class="feature-icon"><Icon Name="target" /></span>
+            <div><h3>Precise keyword ranking</h3><p>BM25, the algorithm behind Elasticsearch, rewards the exact words, names and numbers you type.</p></div>
+        </div>
+        <div class="feature-tile">
+            <span class="feature-icon"><Icon Name="vector" /></span>
+            <div><h3>Understands meaning</h3><p>Every passage is also an embedding vector, so related wording is found too. Both rankings are fused.</p></div>
+        </div>
+        <div class="feature-tile">
+            <span class="feature-icon"><Icon Name="quote" /></span>
+            <div><h3>Answers with citations</h3><p>Ask a question and the top passages are handed to the model, which answers and cites them.</p></div>
+        </div>
+    </section>
+
+    <section class="idle-grid">
+        <div class="card">
+            <h2 class="card-title"><Icon Name="upload" /> Add your documents</h2>
+            <p class="card-subtitle">They are searchable seconds after upload. Uploading a file again replaces the old version.</p>
+            <UploadZone Compact="true" OnUploaded="OnUploaded" />
+        </div>
+
+        <div class="card">
+            <div class="row-between mb-1">
+                <h2 class="card-title mb-0"><Icon Name="database" /> Your library</h2>
+                <a class="small" href="library">Manage →</a>
+            </div>
+            <p class="card-subtitle">
+                @documents.Count documents · @VectorStore.Count.ToString(CultureInfo.InvariantCulture) passages indexed
+            </p>
+            @if (documents.Count == 0)
+            {
+                <EmptyState Title="No documents yet" IconName="file">
+                    <p>Upload a file, or load the sample documents in the <a href="library">Library</a>.</p>
+                </EmptyState>
+            }
+            else
+            {
+                <ul class="doc-mini-list">
+                    @foreach (var doc in documents.OrderByDescending(d => d.IngestedAt).Take(6))
+                    {
+                        <li>
+                            <FileBadge Document="doc" />
+                            <span class="grow">
+                                <span class="doc-mini-title">@doc.Title</span>
+                                <span class="xsmall subtle">@doc.ChunkCount passages · added @DocumentFormat.Ago(doc.IngestedAt)</span>
+                            </span>
+                            <a class="btn btn-sm btn-ghost" href="@($"?doc={doc.Id}")" title="Search in this document"><Icon Name="search" Size="14" /></a>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </section>
+}
+else if (response is not null)
+{
+    <div class="results-layout">
+        <aside class="facets" aria-label="Filter by document">
+            <div class="facet-title">Documents</div>
+            <button type="button" class="facet @(Doc is null ? "active" : null)" @onclick="() => SetScopeAsync(null)">
+                <span class="facet-name">All documents</span>
+                <span class="facet-count">@response.Facets.Sum(f => f.HitCount)</span>
+            </button>
+            @foreach (var facet in response.Facets)
+            {
+                <button type="button" class="facet @(Doc == facet.DocumentId ? "active" : null)" @onclick="() => SetScopeAsync(facet.DocumentId)" title="@facet.Title">
+                    <span class="facet-name">@facet.Title</span>
+                    <span class="facet-count">@facet.HitCount</span>
+                </button>
+            }
+            @if (scopeDocument is not null && response.Facets.All(f => f.DocumentId != scopeDocument.Id))
+            {
+                <button type="button" class="facet active" title="@scopeDocument.Title">
+                    <span class="facet-name">@scopeDocument.Title</span>
+                    <span class="facet-count">@response.TotalMatches</span>
+                </button>
+            }
+
+            <div class="facet-ask">
+                <strong><Icon Name="sparkles" Size="15" /> Want a direct answer?</strong>
+                <p>AI reads the best passages and answers with citations.</p>
+                <a class="btn btn-sm btn-primary" href="@AskLink">Ask AI</a>
+            </div>
+        </aside>
+
+        <div class="results">
+            @if (response.CorrectedFrom is not null)
+            {
+                <div class="correction">
+                    Showing results for <strong>@response.Parsed.Raw</strong>.
+                    <button type="button" class="link-button" @onclick="SearchAsTypedAsync">Search instead for "@response.CorrectedFrom"</button>
+                </div>
+            }
+            else if (response.Suggestion is not null)
+            {
+                <div class="correction">
+                    Did you mean <button type="button" class="link-button" @onclick="() => SearchForAsync(response.Suggestion)"><strong>@response.Suggestion</strong></button>?
+                </div>
+            }
+
+            <div class="results-summary">
+                <span>
+                    <strong>@response.TotalMatches</strong> @(response.TotalMatches == 1 ? "result" : "results")
+                    @if (response.Facets.Count > 1 && Doc is null)
+                    {
+                        <span> in @response.Facets.Count documents</span>
+                    }
+                </span>
+                <span class="subtle">@response.Mode · @response.ChunksSearched passages searched in @DisplayFormat.Duration(response.Duration)</span>
+            </div>
+
+            @if (overview is not null)
+            {
+                <AnswerView @key="overview.Id" Turn="overview" Compact="true" />
+            }
+            else if (response.Hits.Count > 0)
+            {
+                <button type="button" class="ai-cta" @onclick="StartOverview">
+                    <Icon Name="sparkles" Size="16" /> Get an AI answer from these results
+                </button>
+            }
+
+            @if (response.Hits.Count == 0)
+            {
+                <div class="empty no-results">
+                    <Icon Name="search" Size="28" />
+                    <h3>No passages match "@Q"</h3>
+                    <ul>
+                        @if (mode != SearchMode.Hybrid)
+                        {
+                            <li>Switch to <button type="button" class="link-button" @onclick="() => SetModeAsync(SearchMode.Hybrid)">Hybrid</button> to combine words and meaning</li>
+                        }
+                        @if (scopeDocument is not null)
+                        {
+                            <li><button type="button" class="link-button" @onclick="() => SetScopeAsync(null)">Search all documents</button> instead of one</li>
+                        }
+                        @if (response.Parsed.Phrases.Count > 0 || response.Parsed.ExcludedTerms.Count > 0)
+                        {
+                            <li>Remove the quotes or the <code>-</code> exclusions</li>
+                        }
+                        <li>Use fewer or different words</li>
+                        <li><a href="library">Upload</a> the document that contains the answer</li>
+                    </ul>
+                </div>
+            }
+            else
+            {
+                <div class="result-list">
+                    @foreach (var hit in response.Hits)
+                    {
+                        <SearchResultCard @key="hit.Chunk.Id" Hit="hit" Query="response.Parsed" Document="Documents.GetById(hit.Chunk.DocumentId)" />
+                    }
+                </div>
+
+                @if (response.TotalMatches > response.Hits.Count && topK < SearchOptions.MaxTopK)
+                {
+                    <div class="row mt-2" style="justify-content:center">
+                        <button type="button" class="btn" @onclick="ShowMoreAsync"><Icon Name="chevron-down" Size="16" /> Show more results</button>
+                    </div>
+                }
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private const int PageSize = 10;
+    private static readonly TimeSpan TypingDelay = TimeSpan.FromMilliseconds(250);
+
+    private static readonly string[] SampleQueries =
+    [
+        "annual leave carry over",
+        "\"premium economy\"",
+        "laptop lost or stolen",
+        "hotel cost per night",
+        "parentel leave",
+        "How long is version history kept?",
+    ];
+
+    private static readonly HashSet<string> QuestionWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "how", "what", "when", "where", "why", "who", "which", "can", "do", "does", "is", "are", "should", "will", "may",
+    };
+
+    [SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+    [SupplyParameterFromQuery(Name = "mode")] public string? ModeParameter { get; set; }
+    [SupplyParameterFromQuery(Name = "doc")] public Guid? Doc { get; set; }
+    [SupplyParameterFromQuery(Name = "exact")] public bool? Exact { get; set; }
+
+    private string query = string.Empty;
+    private SearchMode mode = SearchMode.Hybrid;
+    private SourceDocument? scopeDocument;
+    private int topK = PageSize;
+
+    private SearchResponse? response;
+    private ConversationTurn? overview;
+    private string? error;
+    private IReadOnlyList<SourceDocument> documents = [];
+
+    private string? lastSearchKey;
+    private string? pushedQuery;
+    private bool answerAfterSearch;
+    private CancellationTokenSource? typing;
+
+    private bool IsIdle => string.IsNullOrWhiteSpace(Q);
+
+    private string AskLink => $"assistant?q={Uri.EscapeDataString(Q ?? string.Empty)}{(Doc is { } id ? $"&doc={id}" : null)}";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        mode = Enum.TryParse<SearchMode>(ModeParameter, ignoreCase: true, out var parsed) ? parsed : SearchMode.Hybrid;
+        scopeDocument = Doc is { } id ? Documents.GetById(id) : null;
+        documents = Documents.GetAll();
+
+        // Don't overwrite the box with an older value while the user is still typing.
+        if (Q != pushedQuery)
+        {
+            query = Q ?? string.Empty;
+        }
+
+        pushedQuery = null;
+        await RunSearchAsync();
+    }
+
+    private async Task RunSearchAsync()
+    {
+        var key = $"{Q}|{mode}|{Doc}|{Exact}|{topK}";
+        if (key == lastSearchKey)
+        {
+            return;
+        }
+
+        var sameQuery = lastSearchKey?.StartsWith($"{Q}|{mode}|{Doc}|", StringComparison.Ordinal) == true;
+        lastSearchKey = key;
+        error = null;
+
+        if (!sameQuery)
+        {
+            overview = null;
+        }
+
+        if (IsIdle)
+        {
+            response = null;
+            return;
+        }
+
+        try
+        {
+            response = await SearchService.SearchAsync(new SearchRequest(Q!)
+            {
+                Mode = mode,
+                TopK = topK,
+                DocumentIds = Doc is { } id ? new HashSet<Guid> { id } : null,
+                AutoCorrect = Exact != true,
+            });
+        }
+        catch (HttpRequestException ex)
+        {
+            // Only reachable with a remote embedding provider (e.g. Ollama not running).
+            error = ex.Message;
+            response = null;
+        }
+
+        if (answerAfterSearch)
+        {
+            answerAfterSearch = false;
+            StartOverview();
+        }
+    }
+
+    private async Task OnQueryTypedAsync()
+    {
+        typing?.Cancel();
+        typing?.Dispose();
+        typing = new CancellationTokenSource();
+
+        try
+        {
+            await Task.Delay(TypingDelay, typing.Token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+
+        // Search as you type: update the URL in place (no history entry per keystroke).
+        if (query.Trim() != (Q ?? string.Empty))
+        {
+            topK = PageSize;
+            Navigate(query, replace: true);
+        }
+    }
+
+    private void Submit()
+    {
+        typing?.Cancel();
+        var text = query.Trim();
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        var wantsAnswer = WantsAnswer(text);
+        if (text == Q && response is not null)
+        {
+            if (wantsAnswer && overview is null)
+            {
+                StartOverview();
+            }
+
+            return;
+        }
+
+        answerAfterSearch = wantsAnswer;
+        topK = PageSize;
+        Navigate(text);
+    }
+
+    private Task SearchForAsync(string text)
+    {
+        query = text;
+        topK = PageSize;
+        answerAfterSearch = WantsAnswer(text);
+        Navigate(text);
+        return Task.CompletedTask;
+    }
+
+    private async Task ClearAsync()
+    {
+        typing?.Cancel();
+        query = string.Empty;
+        Navigate(null);
+        await JS.InvokeVoidAsync("ragDemo.focus", "demo-search");
+    }
+
+    private Task SetModeAsync(SearchMode value)
+    {
+        mode = value;
+        Navigate(Q);
+        return Task.CompletedTask;
+    }
+
+    private Task SetScopeAsync(Guid? documentId)
+    {
+        Navigate(Q, documentId: documentId, keepDocument: false);
+        return Task.CompletedTask;
+    }
+
+    private Task SearchAsTypedAsync()
+    {
+        Navigate(response?.CorrectedFrom ?? Q, exact: true);
+        return Task.CompletedTask;
+    }
+
+    private async Task ShowMoreAsync()
+    {
+        topK = Math.Min(topK + PageSize, SearchOptions.MaxTopK);
+        await RunSearchAsync();
+    }
+
+    private void StartOverview()
+    {
+        if (response is { Hits.Count: > 0 } && !string.IsNullOrWhiteSpace(Q))
+        {
+            overview = new ConversationTurn(Q, Doc is { } id ? new HashSet<Guid> { id } : null);
+        }
+    }
+
+    private void OnUploaded(UploadOutcome outcome) => documents = Documents.GetAll();
+
+    private void Navigate(string? text, Guid? documentId = null, bool keepDocument = true, bool exact = false, bool replace = false)
+    {
+        pushedQuery = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        var uri = Navigation.GetUriWithQueryParameters(Navigation.BaseUri, new Dictionary<string, object?>
+        {
+            ["q"] = pushedQuery,
+            ["mode"] = mode == SearchMode.Hybrid ? null : mode.ToString().ToLowerInvariant(),
+            ["doc"] = keepDocument ? Doc : documentId,
+            ["exact"] = exact ? true : null,
+        });
+        Navigation.NavigateTo(uri, replace: replace);
+    }
+
+    // With a real LLM every submitted search gets an answer ("name of cat" is still a question).
+    // The offline extractive responder only helps when the query is phrased as a question.
+    private bool WantsAnswer(string text) => Providers.IsChatLlm || LooksLikeQuestion(text);
+
+    private static bool LooksLikeQuestion(string text)
+    {
+        var firstWord = text.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+        return text.EndsWith('?') || QuestionWords.Contains(firstWord);
+    }
+
+    private static string ModeHint(SearchMode value) => value switch
+    {
+        SearchMode.Hybrid => "Exact words and meaning, fused (recommended)",
+        SearchMode.Keyword => "Exact words only (BM25): best for names, numbers and codes",
+        _ => "Meaning only (vector similarity): best for paraphrases with a neural embedding model",
+    };
+
+    public void Dispose()
+    {
+        typing?.Cancel();
+        typing?.Dispose();
+    }
+}

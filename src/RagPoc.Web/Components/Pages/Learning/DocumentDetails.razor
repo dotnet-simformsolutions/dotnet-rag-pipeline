@@ -1,4 +1,4 @@
-@page "/knowledge-base/{Id:guid}"
+@page "/learn/knowledge-base/{Id:guid}"
 @inject IDocumentStore DocumentStore
 @inject IVectorStore VectorStore
 
@@ -8,7 +8,7 @@
 {
     <EmptyState Title="Document not found" IconName="file">
         <p>It may have been deleted, or the app restarted (the knowledge base lives in memory).</p>
-        <a class="btn btn-primary" href="knowledge-base">Back to the knowledge base</a>
+        <a class="btn btn-primary" href="learn/knowledge-base">Back to the knowledge base</a>
     </EmptyState>
 }
 else
@@ -19,7 +19,7 @@ else
             the source text and an embedding vector.
         </ChildContent>
         <Actions>
-            <a class="btn" href="knowledge-base">← All documents</a>
+            <a class="btn" href="learn/knowledge-base">← All documents</a>
         </Actions>
     </PageHeader>
 

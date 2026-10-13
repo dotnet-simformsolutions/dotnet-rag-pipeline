@@ -30,6 +30,7 @@ public class RagPipelineTests
         """;
 
     private readonly InMemoryVectorStore _vectorStore = new();
+    private readonly InMemoryKeywordIndex _keywordIndex = new();
     private readonly InMemoryDocumentStore _documentStore = new();
     private readonly LocalHashingEmbeddingGenerator _embeddings = new();
     private readonly DocumentIngestionService _ingestion;
@@ -38,7 +39,8 @@ public class RagPipelineTests
     public RagPipelineTests()
     {
         var chunkers = new TextChunkerFactory([new FixedSizeChunker(), new SentenceChunker()]);
-        _ingestion = new DocumentIngestionService(chunkers, _embeddings, _vectorStore, _documentStore, NullLogger<DocumentIngestionService>.Instance);
+        _ingestion = new DocumentIngestionService(
+            chunkers, _embeddings, _vectorStore, _keywordIndex, _documentStore, NullLogger<DocumentIngestionService>.Instance);
         _pipeline = new RagPipeline(_embeddings, _vectorStore, new RagPromptBuilder(), new OfflineExtractiveChatClient());
     }
 

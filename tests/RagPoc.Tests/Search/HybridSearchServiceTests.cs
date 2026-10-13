@@ -1,0 +1,183 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using RagPoc.Core.Chunking;
+using RagPoc.Core.Ingestion;
+using RagPoc.Core.Models;
+using RagPoc.Core.Options;
+using RagPoc.Core.Search;
+using RagPoc.Core.Storage;
+using RagPoc.Infrastructure.Embeddings;
+
+namespace RagPoc.Tests.Search;
+
+/// <summary>End-to-end tests of the demo portal's hybrid search, using the offline embedder (no network needed).</summary>
+public class HybridSearchServiceTests
+{
+    private const string LeavePolicy =
+        """
+        # Leave Policy
+        Every full-time employee receives 24 days of paid annual leave per calendar year.
+        Up to 5 unused annual leave days may be carried over into the next year.
+        Employees are entitled to 10 days of paid sick leave per year.
+        Primary caregivers receive 16 weeks of fully paid parental leave.
+        """;
+
+    private const string TravelPolicy =
+        """
+        # Travel Policy
+        Economy class is the standard for flights under 6 hours. For longer flights, premium economy may be booked.
+        Hotel costs are reimbursed up to 200 dollars per night in major cities.
+        """;
+
+    private const string SecurityPolicy =
+        """
+        # IT Security
+        Passwords must be at least 14 characters long. Use the company password manager.
+        If a laptop is lost or stolen, report it to the IT service desk within 1 hour.
+        """;
+
+    private readonly InMemoryDocumentStore _documents = new();
+    private readonly HybridSearchService _search;
+    private readonly DocumentIngestionService _ingestion;
+
+    public HybridSearchServiceTests()
+    {
+        var embeddings = new LocalHashingEmbeddingGenerator();
+        var vectors = new InMemoryVectorStore();
+        var keywords = new InMemoryKeywordIndex();
+        var chunkers = new TextChunkerFactory([new FixedSizeChunker(), new SentenceChunker()]);
+        _ingestion = new DocumentIngestionService(chunkers, embeddings, vectors, keywords, _documents, NullLogger<DocumentIngestionService>.Instance);
+        _search = new HybridSearchService(embeddings, vectors, keywords, Microsoft.Extensions.Options.Options.Create(new SearchOptions()));
+    }
+
+    private async Task IngestAsync()
+    {
+        // Small chunks: one sentence each, so assertions can name the exact passage.
+        var chunking = new ChunkingOptions { Strategy = ChunkingStrategy.Sentence, ChunkSize = 110, ChunkOverlap = 0 };
+        await _ingestion.IngestAsync(new IngestionRequest("Leave Policy", LeavePolicy, "test", chunking));
+        await _ingestion.IngestAsync(new IngestionRequest("Travel Policy", TravelPolicy, "test", chunking));
+        await _ingestion.IngestAsync(new IngestionRequest("IT Security", SecurityPolicy, "test", chunking));
+    }
+
+    [Fact]
+    public async Task The_passage_with_every_query_word_ranks_first()
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("annual leave carried over"));
+
+        Assert.Contains("carried over", response.Hits[0].Chunk.Text, StringComparison.Ordinal);
+        Assert.Equal(response.Parsed.Terms.Count, response.Hits[0].MatchedTerms.Count);
+        Assert.True(response.Hits[0].Relevance >= response.Hits[^1].Relevance);
+    }
+
+    [Fact]
+    public async Task Rare_words_decide_the_ranking_over_a_common_word_repeated_many_times()
+    {
+        await IngestAsync();
+        var chunking = new ChunkingOptions { Strategy = ChunkingStrategy.Sentence, ChunkSize = 400, ChunkOverlap = 0 };
+        await _ingestion.IngestAsync(new IngestionRequest("Handbook",
+            "The company shuttle bus departs from Gate 7 at 08:15 every weekday. The journey to the station takes twenty minutes.",
+            "test", chunking));
+
+        // "leave" is everywhere in the leave policy; "shuttle" and "bus" are only in the handbook.
+        var response = await _search.SearchAsync(new SearchRequest("When does the shuttle bus leave?"));
+
+        Assert.Equal("Handbook", response.Hits[0].Chunk.DocumentTitle);
+    }
+
+    [Fact]
+    public async Task Quoted_phrases_are_required_word_for_word()
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("\"premium economy\""));
+
+        var hit = Assert.Single(response.Hits);
+        Assert.True(hit.ExactPhrase);
+        Assert.Contains("premium economy", hit.Chunk.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Excluded_words_remove_passages()
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("paid leave -sick"));
+
+        Assert.NotEmpty(response.Hits);
+        Assert.DoesNotContain(response.Hits, h => h.Chunk.Text.Contains("sick", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Misspelled_words_are_corrected_and_the_original_is_reported()
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("parentel leave"));
+
+        Assert.Equal("parentel leave", response.CorrectedFrom);
+        Assert.Equal("parental leave", response.Parsed.Raw);
+        Assert.Contains("parental", response.Hits[0].Chunk.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_auto_correct_the_correction_is_only_suggested()
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("parentel leave") { AutoCorrect = false });
+
+        Assert.Null(response.CorrectedFrom);
+        Assert.Equal("parental leave", response.Suggestion);
+    }
+
+    [Fact]
+    public async Task Facets_count_results_per_document_and_the_filter_limits_results()
+    {
+        await IngestAsync();
+        var security = _documents.GetAll().Single(d => d.Title == "IT Security");
+
+        var all = await _search.SearchAsync(new SearchRequest("password laptop hotel"));
+        var filtered = await _search.SearchAsync(new SearchRequest("password laptop hotel") { DocumentIds = new HashSet<Guid> { security.Id } });
+
+        Assert.Contains(all.Facets, f => f.Title == "Travel Policy");
+        Assert.Contains(all.Facets, f => f.Title == "IT Security");
+        Assert.All(filtered.Hits, h => Assert.Equal(security.Id, h.Chunk.DocumentId));
+        Assert.Equal(all.Facets.Count, filtered.Facets.Count);
+    }
+
+    [Fact]
+    public async Task Unrelated_queries_return_nothing_instead_of_noise()
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("quarterly stock price"));
+
+        Assert.Empty(response.Hits);
+    }
+
+    [Fact]
+    public async Task Highlights_point_at_the_query_words_in_the_passage()
+    {
+        await IngestAsync();
+
+        var hit = (await _search.SearchAsync(new SearchRequest("laptop stolen"))).Hits[0];
+
+        var highlighted = hit.Highlights.Select(h => hit.Chunk.Text.Substring(h.Start, h.Length)).ToList();
+        Assert.Contains("laptop", highlighted);
+        Assert.Contains("stolen", highlighted);
+    }
+
+    [Theory]
+    [InlineData(SearchMode.Keyword)]
+    [InlineData(SearchMode.Semantic)]
+    public async Task Single_signal_modes_still_find_the_obvious_passage(SearchMode mode)
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("hotel costs per night") { Mode = mode });
+
+        Assert.Equal(mode, response.Mode);
+        Assert.Contains("Hotel", response.Hits[0].Chunk.Text, StringComparison.Ordinal);
+    }
+}

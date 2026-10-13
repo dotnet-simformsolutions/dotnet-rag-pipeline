@@ -1,4 +1,4 @@
-@page "/knowledge-base"
+@page "/learn/knowledge-base"
 @inject IDocumentIngestionService Ingestion
 @inject IDocumentStore DocumentStore
 @inject IVectorStore VectorStore
@@ -85,7 +85,7 @@
                 <input id="overlap" type="number" class="input" min="0" step="10" @bind="chunking.ChunkOverlap" disabled="@isBusy" />
             </div>
         </div>
-        <p class="help">Tip: try the same document with different settings in the <a href="chunking-lab">Chunking Lab</a> first.</p>
+        <p class="help">Tip: try the same document with different settings in the <a href="learn/chunking-lab">Chunking Lab</a> first.</p>
 
         <button class="btn btn-primary btn-lg" style="width:100%" @onclick="IngestAsync"
                 disabled="@(isBusy || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(content))">
@@ -109,7 +109,7 @@
                     <li><Icon Name="check" /> Embedded (@(lastResult.Chunks.FirstOrDefault()?.Embedding.Length ?? 0) dims) in @DisplayFormat.Duration(lastResult.EmbeddingDuration)</li>
                     <li><Icon Name="check" /> Stored in the vector store</li>
                 </ul>
-                <a class="small" href="knowledge-base/@lastResult.Document.Id">Inspect its chunks and vectors →</a>
+                <a class="small" href="learn/knowledge-base/@lastResult.Document.Id">Inspect its chunks and vectors →</a>
             </div>
         }
     </div>
@@ -140,13 +140,13 @@
                         {
                             <tr>
                                 <td>
-                                    <a href="knowledge-base/@doc.Id"><strong>@doc.Title</strong></a>
+                                    <a href="learn/knowledge-base/@doc.Id"><strong>@doc.Title</strong></a>
                                     <div class="xsmall subtle">@doc.Source · @doc.Content.Length.ToString("N0", CultureInfo.InvariantCulture) chars</div>
                                 </td>
                                 <td><span class="badge badge-primary">@doc.ChunkCount</span></td>
                                 <td class="xsmall muted nowrap">@StrategyLabel(doc.Chunking.Strategy) · @doc.Chunking.ChunkSize / @doc.Chunking.ChunkOverlap</td>
                                 <td class="actions">
-                                    <a class="btn btn-sm btn-ghost" href="knowledge-base/@doc.Id" title="View chunks"><Icon Name="eye" Size="15" /></a>
+                                    <a class="btn btn-sm btn-ghost" href="learn/knowledge-base/@doc.Id" title="View chunks"><Icon Name="eye" Size="15" /></a>
                                     <button class="btn btn-sm btn-ghost" title="Delete" @onclick="() => DeleteAsync(doc)" disabled="@isBusy"><Icon Name="trash" Size="15" /></button>
                                 </td>
                             </tr>

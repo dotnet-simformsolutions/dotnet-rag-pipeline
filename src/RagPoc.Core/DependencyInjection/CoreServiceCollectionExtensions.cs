@@ -4,6 +4,7 @@ using RagPoc.Core.Chunking;
 using RagPoc.Core.Ingestion;
 using RagPoc.Core.Pipeline;
 using RagPoc.Core.Prompting;
+using RagPoc.Core.Search;
 using RagPoc.Core.Storage;
 
 namespace RagPoc.Core.DependencyInjection;
@@ -22,11 +23,13 @@ public static class CoreServiceCollectionExtensions
 
         // In-memory stores are singletons so the knowledge base is shared by every user/circuit.
         services.AddSingleton<IVectorStore, InMemoryVectorStore>();
+        services.AddSingleton<IKeywordIndex, InMemoryKeywordIndex>();
         services.AddSingleton<IDocumentStore, InMemoryDocumentStore>();
 
         services.AddSingleton<IPromptBuilder, RagPromptBuilder>();
         services.AddSingleton<IDocumentIngestionService, DocumentIngestionService>();
         services.AddSingleton<IRagPipeline, RagPipeline>();
+        services.AddSingleton<IHybridSearchService, HybridSearchService>();
 
         return services;
     }

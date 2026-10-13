@@ -1,0 +1,50 @@
+@inherits LayoutComponentBase
+@inject AiProviderInfo Providers
+
+@* The demo portal: a product-style app (search, ask, library) with a button to the learning portal. *@
+<div class="demo-shell">
+    <header class="demo-topbar">
+        <div class="demo-topbar-inner">
+            <a class="demo-brand" href="">
+                <span class="brand-logo"><Icon Name="search" Size="18" /></span>
+                <span>
+                    <strong>Knowledge Hub</strong>
+                    <small>Search &amp; ask your documents</small>
+                </span>
+            </a>
+
+            <nav class="demo-nav" aria-label="Demo navigation">
+                <NavLink href="" Match="NavLinkMatch.All"><Icon Name="search" Size="16" /> Search</NavLink>
+                <NavLink href="assistant"><Icon Name="sparkles" Size="16" /> Ask AI</NavLink>
+                <NavLink href="library"><Icon Name="database" Size="16" /> Library</NavLink>
+            </nav>
+
+            <a class="btn learn-button" href="learn" title="How RAG works: concepts, labs and the full pipeline, step by step">
+                <Icon Name="cap" Size="18" /> Learning portal
+            </a>
+        </div>
+    </header>
+
+    <main class="demo-main">
+        @Body
+    </main>
+
+    <footer class="demo-footer">
+        <span>Hybrid search: BM25 keywords + vectors (Reciprocal Rank Fusion)</span>
+        <span class="provider-line" title="@Providers.EmbeddingDescription">
+            <span class="dot @(Providers.IsEmbeddingSemantic ? "dot-green" : "dot-amber")"></span> Embeddings: @Providers.EmbeddingModel
+        </span>
+        <span class="provider-line" title="@Providers.ChatDescription">
+            <span class="dot @(Providers.IsChatLlm ? "dot-green" : "dot-amber")"></span> Answers: @Providers.ChatModel
+        </span>
+        <a href="learn/concepts">How does it work?</a>
+    </footer>
+</div>
+
+<DocumentViewer />
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">✕</span>
+</div>

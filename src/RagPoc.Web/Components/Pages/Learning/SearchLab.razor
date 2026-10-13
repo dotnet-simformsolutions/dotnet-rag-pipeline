@@ -1,4 +1,4 @@
-@page "/search-lab"
+@page "/learn/search-lab"
 @using Microsoft.Extensions.AI
 @using RagPoc.Core.Retrieval
 @inject IRagPipeline Pipeline
@@ -25,7 +25,7 @@
         <p class="mb-0">
             <strong>Experiment:</strong> the offline embedder is <em>lexical</em>. Search <code>annual leave days</code> and then
             <code>how much vacation do I get</code>. The second query shares almost no words with the documents and scores poorly,
-            even though it means the same thing. A neural model (Ollama) fixes this. See <a href="configuration">Configuration</a>.
+            even though it means the same thing. A neural model (Ollama) fixes this. See <a href="learn/configuration">Configuration</a>.
         </p>
     }
 </Explainer>
@@ -63,7 +63,7 @@
 
 @if (VectorStore.Count == 0)
 {
-    <div class="alert alert-warning"><Icon Name="alert" /><div>The knowledge base is empty. <a href="knowledge-base">Add or load documents</a> first.</div></div>
+    <div class="alert alert-warning"><Icon Name="alert" /><div>The knowledge base is empty. <a href="learn/knowledge-base">Add or load documents</a> first.</div></div>
 }
 
 @if (result is not null)

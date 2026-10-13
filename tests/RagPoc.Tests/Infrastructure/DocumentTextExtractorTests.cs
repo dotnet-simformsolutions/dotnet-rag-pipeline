@@ -1,0 +1,107 @@
+using System.IO.Compression;
+using System.Text;
+using RagPoc.Infrastructure.Documents;
+using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Fonts.Standard14Fonts;
+using UglyToad.PdfPig.Writer;
+
+namespace RagPoc.Tests.Infrastructure;
+
+public class DocumentTextExtractorTests
+{
+    private readonly DocumentTextExtractor _extractor = new();
+
+    private static MemoryStream Utf8(string text) => new(Encoding.UTF8.GetBytes(text));
+
+    [Fact]
+    public async Task Reads_text_from_a_pdf_and_rejoins_wrapped_lines()
+    {
+        var builder = new PdfDocumentBuilder();
+        var font = builder.AddStandard14Font(Standard14Font.Helvetica);
+        var page = builder.AddPage(PageSize.A4);
+        page.AddText("Hotel costs are reimbursed up to", 12, new PdfPoint(50, 700), font);
+        page.AddText("200 dollars per night.", 12, new PdfPoint(50, 685), font);
+        using var pdf = new MemoryStream(builder.Build());
+
+        var document = await _extractor.ExtractAsync(pdf, "travel-policy.pdf");
+
+        Assert.Equal("PDF", document.Format);
+        Assert.Equal(1, document.PageCount);
+        Assert.Equal("Travel policy", document.Title);
+        Assert.Contains("reimbursed up to 200 dollars per night.", document.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Reads_paragraphs_and_the_title_from_a_word_document()
+    {
+        using var docx = new MemoryStream();
+        using (var zip = new ZipArchive(docx, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            await using var writer = new StreamWriter(zip.CreateEntry("word/document.xml").Open());
+            await writer.WriteAsync(
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                <w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Onboarding Guide</w:t></w:r></w:p>
+                <w:p><w:r><w:t xml:space="preserve">New joiners get a laptop </w:t></w:r><w:r><w:t>on day one.</w:t></w:r></w:p>
+                </w:body></w:document>
+                """);
+        }
+
+        docx.Position = 0;
+        var document = await _extractor.ExtractAsync(docx, "onboarding.docx");
+
+        Assert.Equal("Word", document.Format);
+        Assert.Equal("Onboarding Guide", document.Title);
+        Assert.Equal("Onboarding Guide\nNew joiners get a laptop on day one.", document.Text);
+    }
+
+    [Fact]
+    public async Task Csv_rows_become_self_describing_sentences()
+    {
+        using var csv = Utf8("Name,Team,Days\nAlice,Finance,12\n\"Bob, Jr.\",IT,\"8\"\n");
+
+        var document = await _extractor.ExtractAsync(csv, "leave-balances.csv");
+
+        Assert.Equal("Name: Alice; Team: Finance; Days: 12.\nName: Bob, Jr.; Team: IT; Days: 8.", document.Text);
+    }
+
+    [Fact]
+    public async Task Html_keeps_visible_text_and_the_title_only()
+    {
+        using var html = Utf8("<html><head><title>FAQ</title><style>p { color: red }</style></head>" +
+                              "<body><h1>Plans</h1><p>Tom &amp; Jerry pay $6.</p><script>track()</script></body></html>");
+
+        var document = await _extractor.ExtractAsync(html, "faq.html");
+
+        Assert.Equal("FAQ", document.Title);
+        Assert.Equal("Plans\nTom & Jerry pay $6.", document.Text);
+    }
+
+    [Fact]
+    public async Task Markdown_uses_its_first_heading_as_the_title()
+    {
+        using var markdown = Utf8("# Leave Policy\n\nEveryone gets 24 days.");
+
+        var document = await _extractor.ExtractAsync(markdown, "leave.md");
+
+        Assert.Equal("Leave Policy", document.Title);
+    }
+
+    [Fact]
+    public async Task Unsupported_and_empty_files_are_rejected_with_a_clear_reason()
+    {
+        await Assert.ThrowsAsync<NotSupportedException>(() => _extractor.ExtractAsync(Utf8("MZ"), "setup.exe"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => _extractor.ExtractAsync(Utf8("   \n "), "empty.txt"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => _extractor.ExtractAsync(Utf8("not a pdf"), "broken.pdf"));
+    }
+
+    [Theory]
+    [InlineData("Expenses must be\nsubmitted in time.", "Expenses must be submitted in time.")]
+    [InlineData("A docu-\nment here.", "A document here.")]
+    [InlineData("General Rules\nClaims are due.", "General Rules\nClaims are due.")]
+    [InlineData("First sentence.\nsecond line", "First sentence.\nsecond line")]
+    public void Pdf_reflow_joins_only_lines_that_continue_a_sentence(string input, string expected) =>
+        Assert.Equal(expected, PdfDocumentReader.Reflow(input));
+}

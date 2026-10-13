@@ -2,7 +2,8 @@
 
   <!--
     RagPoc.Infrastructure: concrete AI providers (local/offline, Ollama, Anthropic Claude)
-    plugged in behind the Microsoft.Extensions.AI abstractions used by RagPoc.Core.
+    plugged in behind the Microsoft.Extensions.AI abstractions used by RagPoc.Core,
+    plus document readers (PDF via PdfPig, Word, HTML, CSV, text) for uploads.
   -->
 
   <ItemGroup>
@@ -15,6 +16,7 @@
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.12" />
     <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.12" />
     <PackageReference Include="OllamaSharp" Version="5.5.0" />
+    <PackageReference Include="PdfPig" Version="0.1.16" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,26 @@
+@* Renders text segments, wrapping query matches in <mark>. Ellipses mark a snippet cut out of a longer text. *@
+@if (StartsMidText)
+{
+    <span class="ellipsis">… </span>
+}
+@foreach (var segment in Segments)
+{
+    if (segment.IsMatch)
+    {
+        <mark class="hit">@segment.Text</mark>
+    }
+    else
+    {
+        @segment.Text
+    }
+}
+@if (EndsMidText)
+{
+    <span class="ellipsis"> …</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TextSegment> Segments { get; set; } = [];
+    [Parameter] public bool StartsMidText { get; set; }
+    [Parameter] public bool EndsMidText { get; set; }
+}

@@ -1,0 +1,144 @@
+@page "/assistant"
+@inject AssistantConversation Conversation
+@inject IDocumentStore Documents
+@inject NavigationManager Navigation
+@inject AiProviderInfo Providers
+@inject IJSRuntime JS
+
+<PageTitle>Ask AI · Knowledge Hub</PageTitle>
+
+<div class="assistant">
+    @if (Conversation.Turns.Count == 0)
+    {
+        <div class="assistant-welcome">
+            <span class="answer-avatar is-large"><Icon Name="sparkles" Size="26" /></span>
+            <h1>Ask anything about your documents</h1>
+            <p class="hero-lead">
+                Answers come only from your library, with numbered citations you can open.
+                If the documents don't contain the answer, the assistant says so instead of guessing.
+            </p>
+            <div class="example-grid">
+                @foreach (var example in Examples)
+                {
+                    <button type="button" class="example" @onclick="() => AskExampleAsync(example)">
+                        <Icon Name="message" Size="16" /> @example
+                    </button>
+                }
+            </div>
+            @if (!Providers.IsChatLlm)
+            {
+                <p class="small muted mt-2 mb-0">
+                    Running offline: answers are assembled from the best-matching sentences, without an LLM.
+                    <a href="learn/configuration">Connect Ollama or Claude</a> for written answers.
+                </p>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="chat">
+            @foreach (var turn in Conversation.Turns)
+            {
+                <div class="chat-turn" @key="turn.Id">
+                    <div class="chat-question">
+                        <span class="chat-bubble">@turn.Question</span>
+                        @if (turn.DocumentIds is { Count: > 0 } ids && Documents.GetById(ids.First()) is { } scoped)
+                        {
+                            <span class="xsmall subtle"><Icon Name="filter" Size="12" /> in @scoped.Title</span>
+                        }
+                    </div>
+                    <AnswerView Turn="turn" OnFinished="ScrollToEndAsync" />
+                </div>
+            }
+            <div id="chat-end"></div>
+        </div>
+    }
+
+    <form class="composer" @onsubmit="AskAsync">
+        <select class="select composer-scope" @bind="scope" aria-label="Documents to search" disabled="@IsRunning">
+            <option value="">All documents</option>
+            @foreach (var doc in Documents.GetAll())
+            {
+                <option value="@doc.Id">@doc.Title</option>
+            }
+        </select>
+        <input id="assistant-input" class="input input-lg composer-input" @bind="question" @bind:event="oninput"
+               placeholder="Ask a question about your documents…" autocomplete="off" disabled="@IsRunning" />
+        <button class="btn btn-primary btn-lg" type="submit" disabled="@(IsRunning || string.IsNullOrWhiteSpace(question))">
+            <Icon Name="send" /> Ask
+        </button>
+        @if (Conversation.Turns.Count > 0)
+        {
+            <button type="button" class="btn btn-ghost btn-lg" @onclick="NewChat" disabled="@IsRunning" title="Clear the conversation">
+                <Icon Name="refresh" />
+            </button>
+        }
+    </form>
+</div>
+
+@code {
+    private static readonly string[] Examples =
+    [
+        "How many days of annual leave do I get?",
+        "What should I do if my laptop is stolen?",
+        "What is the hotel limit per night?",
+        "How long can I work from abroad?",
+    ];
+
+    [SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+    [SupplyParameterFromQuery(Name = "doc")] public Guid? Doc { get; set; }
+
+    private string question = string.Empty;
+    private string scope = string.Empty;
+
+    private bool IsRunning => Conversation.Turns.Any(t => t.IsRunning || t.Status == TurnStatus.Pending);
+
+    protected override void OnParametersSet()
+    {
+        if (Doc is { } id && Documents.GetById(id) is not null)
+        {
+            scope = id.ToString();
+        }
+
+        // Arriving from "Ask AI" on the search page: ask straight away, then drop the query from the URL
+        // so a page refresh does not ask again. Not during prerendering, where navigating would become a redirect.
+        if (RendererInfo.IsInteractive && !string.IsNullOrWhiteSpace(Q))
+        {
+            Ask(Q);
+            Navigation.NavigateTo("assistant", replace: true);
+        }
+    }
+
+    private async Task AskAsync()
+    {
+        if (IsRunning || string.IsNullOrWhiteSpace(question))
+        {
+            return;
+        }
+
+        Ask(question);
+        question = string.Empty;
+        await ScrollToEndAsync();
+    }
+
+    private async Task AskExampleAsync(string example)
+    {
+        question = example;
+        await AskAsync();
+    }
+
+    private void Ask(string text)
+    {
+        IReadOnlySet<Guid>? documentIds = Guid.TryParse(scope, out var id) ? new HashSet<Guid> { id } : null;
+        Conversation.Ask(text, documentIds);
+    }
+
+    private void NewChat() => Conversation.Clear();
+
+    private async Task ScrollToEndAsync()
+    {
+        StateHasChanged();
+        await Task.Yield();
+        await JS.InvokeVoidAsync("ragDemo.scrollIntoView", "chat-end");
+    }
+}

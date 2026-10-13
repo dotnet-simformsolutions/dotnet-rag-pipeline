@@ -1,0 +1,173 @@
+@implements IDisposable
+@inject DocumentViewerState Viewer
+@inject IDocumentStore Documents
+@inject DocumentUploadService Uploads
+@inject IJSRuntime JS
+
+@* The single document viewer of the demo portal: full text, the selected passage shaded, query words highlighted. *@
+@if (request is not null)
+{
+    <div class="viewer-backdrop" @onclick="Viewer.Close"></div>
+    <div class="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" tabindex="-1" id="viewer-dialog"
+         @onkeydown="OnKeyDown">
+        @if (document is null)
+        {
+            <div class="viewer-head">
+                <h2 id="viewer-title">Document not found</h2>
+                <button class="btn btn-ghost" type="button" @onclick="Viewer.Close" aria-label="Close"><Icon Name="x" /></button>
+            </div>
+            <div class="viewer-body"><p class="muted">It may have been deleted, or the app restarted (the knowledge base lives in memory).</p></div>
+        }
+        else
+        {
+            <div class="viewer-head">
+                <FileBadge Document="document" Large="true" />
+                <div class="grow">
+                    <h2 id="viewer-title">@document.Title</h2>
+                    <div class="small muted">
+                        @(file?.FileName ?? document.Source)
+                        · @document.Content.Length.ToString("N0", CultureInfo.InvariantCulture) characters
+                        · @document.ChunkCount passages
+                        @if (file?.PageCount is { } pages)
+                        {
+                            <span> · @pages pages</span>
+                        }
+                    </div>
+                </div>
+                @if (request.FocusStart is not null)
+                {
+                    <button class="btn btn-sm" type="button" @onclick="ScrollToFocusAsync"><Icon Name="target" Size="14" /> Jump to passage</button>
+                }
+                <a class="btn btn-sm btn-ghost" href="@($"learn/knowledge-base/{document.Id}")" @onclick="Viewer.Close" title="See this document's chunks and vectors in the learning portal">
+                    <Icon Name="cap" Size="14" /> Chunks &amp; vectors
+                </a>
+                <button class="btn btn-ghost" type="button" @onclick="Viewer.Close" aria-label="Close"><Icon Name="x" /></button>
+            </div>
+            <div class="viewer-body">
+                <div class="viewer-text">
+                    @if (window.Start > 0)
+                    {
+                        <p class="viewer-note">… @window.Start.ToString("N0", CultureInfo.InvariantCulture) earlier characters not shown …</p>
+                    }
+                    <HighlightedText Segments="before" />
+                    @if (focus is not null)
+                    {
+                        <span class="viewer-focus" id="viewer-focus"><HighlightedText Segments="focus" /></span>
+                    }
+                    <HighlightedText Segments="after" />
+                    @if (window.End < document.Content.Length)
+                    {
+                        <p class="viewer-note">… @((document.Content.Length - window.End).ToString("N0", CultureInfo.InvariantCulture)) more characters not shown …</p>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>Very large documents are shown around the passage only, to keep the page responsive.</summary>
+    private const int MaxRenderedCharacters = 60_000;
+
+    private ViewerRequest? request;
+    private SourceDocument? document;
+    private UploadedFile? file;
+    private (int Start, int End) window;
+    private IReadOnlyList<TextSegment> before = [];
+    private IReadOnlyList<TextSegment>? focus;
+    private IReadOnlyList<TextSegment> after = [];
+    private bool scrollPending;
+    private bool dialogFocusPending;
+
+    protected override void OnInitialized() => Viewer.Changed += OnViewerChanged;
+
+    private void OnViewerChanged() => InvokeAsync(() =>
+    {
+        Load(Viewer.Current);
+        StateHasChanged();
+    });
+
+    private void Load(ViewerRequest? next)
+    {
+        dialogFocusPending = request is null && next is not null;
+        request = next;
+        document = next is null ? null : Documents.GetById(next.DocumentId);
+        file = next is null ? null : Uploads.GetFileInfo(next.DocumentId);
+        focus = null;
+        if (next is null || document is null)
+        {
+            return;
+        }
+
+        var content = document.Content;
+        var focusStart = Math.Clamp(next.FocusStart ?? 0, 0, content.Length);
+        var focusEnd = Math.Clamp(next.FocusEnd ?? 0, focusStart, content.Length);
+        window = WindowAround(content.Length, focusStart, focusEnd);
+
+        var highlights = next.Query is { } query
+            ? TextHighlighter.FindMatches(
+                content[window.Start..window.End],
+                query.Terms.ToHashSet(StringComparer.Ordinal),
+                query.Phrases.Select(TextHighlighter.BuildPhrasePattern).ToList())
+            : [];
+        var shifted = highlights.Select(h => new TextRange(h.Start + window.Start, h.Length)).ToList();
+
+        if (next.FocusStart is null)
+        {
+            before = TextHighlighter.Segment(content, shifted, window.Start, window.End);
+            after = [];
+        }
+        else
+        {
+            before = TextHighlighter.Segment(content, shifted, window.Start, focusStart);
+            focus = TextHighlighter.Segment(content, shifted, focusStart, focusEnd);
+            after = TextHighlighter.Segment(content, shifted, focusEnd, window.End);
+            scrollPending = true;
+        }
+    }
+
+    private static (int Start, int End) WindowAround(int length, int focusStart, int focusEnd)
+    {
+        if (length <= MaxRenderedCharacters)
+        {
+            return (0, length);
+        }
+
+        var margin = Math.Max(0, (MaxRenderedCharacters - (focusEnd - focusStart)) / 2);
+        var start = Math.Max(0, focusStart - margin);
+        return (start, Math.Min(length, start + MaxRenderedCharacters));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (request is null)
+        {
+            return;
+        }
+
+        if (dialogFocusPending)
+        {
+            // Focus the dialog once when it opens, so Escape closes it straight away.
+            dialogFocusPending = false;
+            await JS.InvokeVoidAsync("ragDemo.focus", "viewer-dialog");
+        }
+
+        if (scrollPending)
+        {
+            scrollPending = false;
+            await ScrollToFocusAsync();
+        }
+    }
+
+    private async Task ScrollToFocusAsync() => await JS.InvokeVoidAsync("ragDemo.scrollIntoView", "viewer-focus");
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            Viewer.Close();
+        }
+    }
+
+    public void Dispose() => Viewer.Changed -= OnViewerChanged;
+}

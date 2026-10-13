@@ -1,4 +1,4 @@
-@page "/ask"
+@page "/learn/ask"
 @using System.Diagnostics
 @using System.Text
 @using Microsoft.Extensions.AI
@@ -30,14 +30,14 @@
         <Icon Name="info" />
         <div>
             <strong>Offline mode:</strong> answers are <em>extracted</em> from the retrieved chunks by keyword overlap, with no LLM involved.
-            Retrieval, augmentation and streaming are real. <a href="configuration">Connect Ollama or Claude</a> to see true generation.
+            Retrieval, augmentation and streaming are real. <a href="learn/configuration">Connect Ollama or Claude</a> to see true generation.
         </div>
     </div>
 }
 
 @if (VectorStore.Count == 0)
 {
-    <div class="alert alert-warning"><Icon Name="alert" /><div>The knowledge base is empty. <a href="knowledge-base">Add or load documents</a> first.</div></div>
+    <div class="alert alert-warning"><Icon Name="alert" /><div>The knowledge base is empty. <a href="learn/knowledge-base">Add or load documents</a> first.</div></div>
 }
 
 <div class="card mb-3">
@@ -199,7 +199,7 @@
                             <li class="@(generateStatus == StepStatus.Done && !citations.Contains(number) ? "uncited" : null)">
                                 <span class="cite">@number</span>
                                 <span>
-                                    <a href="knowledge-base/@chunk.DocumentId">@chunk.DocumentTitle</a>
+                                    <a href="learn/knowledge-base/@chunk.DocumentId">@chunk.DocumentTitle</a>
                                     <span class="xsmall subtle">chunk @(chunk.Index + 1) · score @DisplayFormat.Score(prompt.ContextChunks[i].Score)</span>
                                 </span>
                             </li>

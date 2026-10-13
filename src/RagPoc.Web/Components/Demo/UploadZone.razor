@@ -1,0 +1,183 @@
+@implements IDisposable
+@inject DocumentUploadService Uploads
+@inject AiProviderInfo Providers
+
+@* Drag-and-drop (or browse) upload of several files at once. Each file is read, chunked, embedded and indexed in turn. *@
+<div class="upload-zone @(isDragging ? "is-dragging" : null) @(Compact ? "is-compact" : null) @(IsBusy ? "is-busy" : null)"
+     @ondragenter="() => isDragging = true" @ondragleave="() => isDragging = false" @ondrop="() => isDragging = false">
+    <InputFile class="upload-input" OnChange="UploadAsync" multiple accept="@Uploads.AcceptAttribute" disabled="@IsBusy"
+               title="Choose files to upload" aria-label="Upload documents" />
+    <div class="upload-body">
+        <span class="upload-icon">
+            @if (IsBusy)
+            {
+                <span class="spinner"></span>
+            }
+            else
+            {
+                <Icon Name="upload" Size="22" />
+            }
+        </span>
+        <div>
+            <strong>@(IsBusy ? "Indexing your files…" : isDragging ? "Drop to upload" : "Drop files here, or click to browse")</strong>
+            <div class="upload-hint">PDF, Word, Markdown, HTML, CSV or text · up to @DocumentFormat.FileSize(DocumentUploadService.MaxFileSize) per file</div>
+        </div>
+    </div>
+</div>
+
+@if (queue.Count > 0)
+{
+    <ul class="upload-queue">
+        @foreach (var item in queue)
+        {
+            <li class="upload-item is-@item.Status.ToString().ToLowerInvariant()">
+                <span class="upload-item-icon">
+                    @switch (item.Status)
+                    {
+                        case UploadStatus.Waiting:
+                            <Icon Name="clock" Size="16" />
+                            break;
+                        case UploadStatus.Indexing:
+                            <span class="spinner"></span>
+                            break;
+                        case UploadStatus.Done:
+                            <Icon Name="check" Size="16" />
+                            break;
+                        default:
+                            <Icon Name="alert" Size="16" />
+                            break;
+                    }
+                </span>
+                <div class="grow">
+                    <div class="upload-item-name">@item.FileName <span class="subtle">· @DocumentFormat.FileSize(item.Size)</span></div>
+                    <div class="upload-item-detail">
+                        @switch (item.Status)
+                        {
+                            case UploadStatus.Waiting:
+                                <span>Waiting…</span>
+                                break;
+                            case UploadStatus.Indexing:
+                                <span>Reading, chunking and embedding…</span>
+                                break;
+                            case UploadStatus.Done when item.Outcome is { } outcome:
+                                <span>
+                                    @(outcome.ReplacedExisting ? "Updated" : "Indexed") as <strong>@outcome.Document.Title</strong>:
+                                    @outcome.Document.ChunkCount passages@(outcome.File.PageCount is { } pages ? $" from {pages} pages" : null)
+                                    in @DisplayFormat.Duration(outcome.Duration).
+                                </span>
+                                <a href="@($"?doc={outcome.Document.Id}")">Search it →</a>
+                                break;
+                            default:
+                                <span>@item.Error</span>
+                                break;
+                        }
+                    </div>
+                </div>
+            </li>
+        }
+    </ul>
+    @if (!IsBusy)
+    {
+        <button class="btn btn-sm btn-ghost mt-1" type="button" @onclick="queue.Clear">Clear list</button>
+    }
+}
+
+@code {
+    private enum UploadStatus { Waiting, Indexing, Done, Failed }
+
+    private sealed class QueueItem(string fileName, long size)
+    {
+        public string FileName { get; } = fileName;
+        public long Size { get; } = size;
+        public UploadStatus Status { get; set; }
+        public UploadOutcome? Outcome { get; set; }
+        public string? Error { get; set; }
+    }
+
+    [Parameter] public bool Compact { get; set; }
+
+    /// <summary>Raised after each file has been indexed.</summary>
+    [Parameter] public EventCallback<UploadOutcome> OnUploaded { get; set; }
+
+    private readonly List<QueueItem> queue = [];
+    private readonly CancellationTokenSource cancellation = new();
+    private bool isDragging;
+
+    private bool IsBusy => queue.Any(i => i.Status is UploadStatus.Waiting or UploadStatus.Indexing);
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        isDragging = false;
+        queue.RemoveAll(i => i.Status is UploadStatus.Done or UploadStatus.Failed);
+
+        if (e.FileCount > DocumentUploadService.MaxFilesPerUpload)
+        {
+            queue.Add(new QueueItem($"{e.FileCount} files", 0)
+            {
+                Status = UploadStatus.Failed,
+                Error = $"Please upload at most {DocumentUploadService.MaxFilesPerUpload} files at a time.",
+            });
+            return;
+        }
+
+        var files = e.GetMultipleFiles(DocumentUploadService.MaxFilesPerUpload);
+        var items = files.Select(f => new QueueItem(f.Name, f.Size)).ToList();
+        queue.AddRange(items);
+
+        for (var i = 0; i < files.Count; i++)
+        {
+            await UploadOneAsync(files[i], items[i]);
+        }
+    }
+
+    private async Task UploadOneAsync(IBrowserFile file, QueueItem item)
+    {
+        if (!Uploads.IsSupported(file.Name))
+        {
+            Fail(item, $"Unsupported file type. Use {string.Join(", ", Uploads.SupportedExtensions)}.");
+            return;
+        }
+
+        if (file.Size > DocumentUploadService.MaxFileSize)
+        {
+            Fail(item, $"The file is larger than {DocumentFormat.FileSize(DocumentUploadService.MaxFileSize)}.");
+            return;
+        }
+
+        item.Status = UploadStatus.Indexing;
+        StateHasChanged();
+
+        try
+        {
+            await using var stream = file.OpenReadStream(DocumentUploadService.MaxFileSize, cancellation.Token);
+            item.Outcome = await Uploads.UploadAsync(stream, file.Name, file.Size, cancellation.Token);
+            item.Status = UploadStatus.Done;
+            await OnUploaded.InvokeAsync(item.Outcome);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidDataException or IOException or ArgumentException)
+        {
+            // Expected per-file problems (damaged, scanned, empty, too large): show them next to the file and continue.
+            Fail(item, ex.Message);
+        }
+        catch (HttpRequestException ex)
+        {
+            Fail(item, $"The embedding provider ({Providers.EmbeddingProvider}) could not be reached: {ex.Message}");
+        }
+        catch (OperationCanceledException)
+        {
+            Fail(item, "Cancelled.");
+        }
+    }
+
+    private static void Fail(QueueItem item, string error)
+    {
+        item.Status = UploadStatus.Failed;
+        item.Error = error;
+    }
+
+    public void Dispose()
+    {
+        cancellation.Cancel();
+        cancellation.Dispose();
+    }
+}

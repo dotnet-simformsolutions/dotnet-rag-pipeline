@@ -1,6 +1,6 @@
 using System.Numerics.Tensors;
 using Microsoft.Extensions.AI;
-using RagPoc.Infrastructure.Text;
+using RagPoc.Core.Text;
 
 namespace RagPoc.Infrastructure.Embeddings;
 

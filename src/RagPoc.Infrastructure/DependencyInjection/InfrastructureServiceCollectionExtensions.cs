@@ -3,8 +3,10 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using OllamaSharp;
+using RagPoc.Core.Abstractions;
 using RagPoc.Infrastructure.Chat;
 using RagPoc.Infrastructure.Configuration;
+using RagPoc.Infrastructure.Documents;
 using RagPoc.Infrastructure.Embeddings;
 
 namespace RagPoc.Infrastructure.DependencyInjection;
@@ -28,6 +30,13 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddChatClient(_ => CreateChatClient(options)).UseLogging();
         services.AddSingleton(Describe(options));
 
+        return services;
+    }
+
+    /// <summary>Registers the <see cref="IDocumentTextExtractor"/> that reads uploaded PDF, Word, HTML, CSV, Markdown and text files.</summary>
+    public static IServiceCollection AddRagDocumentReaders(this IServiceCollection services)
+    {
+        services.AddSingleton<IDocumentTextExtractor, DocumentTextExtractor>();
         return services;
     }
 

@@ -1,0 +1,176 @@
+@page "/library"
+@inject IDocumentStore Documents
+@inject IVectorStore VectorStore
+@inject IDocumentIngestionService Ingestion
+@inject SampleDocumentLoader Samples
+@inject DocumentUploadService Uploads
+@inject DocumentViewerState Viewer
+@inject AiProviderInfo Providers
+
+<PageTitle>Library · Knowledge Hub</PageTitle>
+
+<header class="library-head">
+    <div>
+        <h1>Library</h1>
+        <p class="muted mb-0">
+            @documents.Count documents · @VectorStore.Count.ToString(CultureInfo.InvariantCulture) passages ·
+            @documents.Sum(d => d.Content.Length).ToString("N0", CultureInfo.InvariantCulture) characters indexed.
+            Everything is kept in memory on this server and shared with the <a href="learn/knowledge-base">learning portal</a>.
+        </p>
+    </div>
+    <div class="row">
+        <button class="btn" type="button" @onclick="LoadSamplesAsync" disabled="@isBusy"><Icon Name="refresh" /> Load sample documents</button>
+        <button class="btn btn-danger" type="button" @onclick="ClearAllAsync" disabled="@(isBusy || documents.Count == 0)">
+            <Icon Name="trash" /> @(confirmClear ? "Click again to confirm" : "Clear all")
+        </button>
+    </div>
+</header>
+
+@if (message is not null)
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")"><Icon Name="@(isError ? "alert" : "check")" /><div>@message</div></div>
+}
+
+<div class="card mb-3">
+    <UploadZone OnUploaded="OnUploaded" />
+</div>
+
+<div class="row-between mb-1">
+    <h2 class="mb-0">Documents</h2>
+    @if (documents.Count > 3)
+    {
+        <input class="input library-filter" type="search" @bind="filter" @bind:event="oninput" placeholder="Filter by name…" aria-label="Filter documents" />
+    }
+</div>
+
+@if (documents.Count == 0)
+{
+    <EmptyState Title="Your library is empty" IconName="database">
+        <p>Upload files above, or start with the sample company documents.</p>
+        <button class="btn btn-primary" type="button" @onclick="LoadSamplesAsync" disabled="@isBusy"><Icon Name="refresh" /> Load sample documents</button>
+    </EmptyState>
+}
+else
+{
+    <div class="doc-grid">
+        @foreach (var doc in Filtered)
+        {
+            var file = Uploads.GetFileInfo(doc.Id);
+            <article class="doc-card" @key="doc.Id">
+                <div class="doc-card-top">
+                    <FileBadge Document="doc" Large="true" />
+                    <div class="grow">
+                        <h3 class="doc-card-title" title="@doc.Title">@doc.Title</h3>
+                        <div class="xsmall subtle doc-card-source">@(file?.FileName ?? doc.Source)</div>
+                    </div>
+                </div>
+                <div class="doc-card-stats">
+                    <span><strong>@doc.ChunkCount</strong> passages</span>
+                    @if (file?.PageCount is { } pages)
+                    {
+                        <span><strong>@pages</strong> pages</span>
+                    }
+                    @if (file is not null)
+                    {
+                        <span>@DocumentFormat.FileSize(file.SizeBytes)</span>
+                    }
+                    <span>added @DocumentFormat.Ago(doc.IngestedAt)</span>
+                </div>
+                <div class="doc-card-actions">
+                    <a class="btn btn-sm" href="@($"?doc={doc.Id}")"><Icon Name="search" Size="14" /> Search in</a>
+                    <a class="btn btn-sm btn-ghost" href="@($"assistant?doc={doc.Id}")"><Icon Name="sparkles" Size="14" /> Ask</a>
+                    <button class="btn btn-sm btn-ghost" type="button" @onclick="() => Viewer.Open(new ViewerRequest(doc.Id))"><Icon Name="eye" Size="14" /> View</button>
+                    <span class="spacer"></span>
+                    <button class="btn btn-sm btn-ghost" type="button" title="Delete" @onclick="() => DeleteAsync(doc)" disabled="@isBusy"><Icon Name="trash" Size="14" /></button>
+                </div>
+            </article>
+        }
+    </div>
+    @if (!Filtered.Any())
+    {
+        <p class="muted">No document name contains "@filter".</p>
+    }
+}
+
+@code {
+    private IReadOnlyList<SourceDocument> documents = [];
+    private string filter = string.Empty;
+    private bool isBusy;
+    private bool confirmClear;
+    private string? message;
+    private bool isError;
+
+    private IEnumerable<SourceDocument> Filtered => documents
+        .Where(d => filter.Length == 0 || d.Title.Contains(filter, StringComparison.OrdinalIgnoreCase))
+        .OrderByDescending(d => d.IngestedAt);
+
+    protected override void OnInitialized() => Refresh();
+
+    private void Refresh() => documents = Documents.GetAll();
+
+    private void OnUploaded(UploadOutcome outcome)
+    {
+        message = null;
+        Refresh();
+    }
+
+    private async Task LoadSamplesAsync()
+    {
+        await RunBusyAsync(async () =>
+        {
+            var added = await Samples.LoadIntoKnowledgeBaseAsync();
+            ShowMessage(added == 0 ? "All sample documents are already in the library." : $"Added {added} sample documents.", error: false);
+        });
+    }
+
+    private async Task DeleteAsync(SourceDocument document)
+    {
+        await RunBusyAsync(async () =>
+        {
+            await Ingestion.DeleteAsync(document.Id);
+            ShowMessage($"\"{document.Title}\" was removed.", error: false);
+        });
+    }
+
+    private async Task ClearAllAsync()
+    {
+        if (!confirmClear)
+        {
+            confirmClear = true;
+            return;
+        }
+
+        await RunBusyAsync(async () =>
+        {
+            await Ingestion.ClearAsync();
+            ShowMessage("The library was cleared.", error: false);
+        });
+    }
+
+    /// <summary>Runs a library operation with a busy indicator and user-friendly error reporting.</summary>
+    private async Task RunBusyAsync(Func<Task> operation)
+    {
+        isBusy = true;
+        confirmClear = false;
+        message = null;
+        try
+        {
+            await operation();
+        }
+        catch (HttpRequestException ex)
+        {
+            ShowMessage($"Could not reach the embedding provider ({Providers.EmbeddingProvider}): {ex.Message}", error: true);
+        }
+        finally
+        {
+            isBusy = false;
+            Refresh();
+        }
+    }
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+        isError = error;
+    }
+}

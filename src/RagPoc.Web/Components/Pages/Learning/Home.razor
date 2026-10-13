@@ -1,4 +1,4 @@
-@page "/"
+@page "/learn"
 @inject IDocumentStore DocumentStore
 @inject IVectorStore VectorStore
 @inject AiProviderInfo Providers
@@ -14,8 +14,8 @@
         up to date and cites its sources. This POC lets you see and tweak every step.
     </p>
     <div class="row mt-2">
-        <a class="btn btn-light btn-lg" href="ask"><Icon Name="message" /> Ask a question</a>
-        <a class="btn btn-outline-light btn-lg" href="concepts"><Icon Name="book" /> Learn the concepts</a>
+        <a class="btn btn-light btn-lg" href="learn/ask"><Icon Name="message" /> Ask a question</a>
+        <a class="btn btn-outline-light btn-lg" href="learn/concepts"><Icon Name="book" /> Learn the concepts</a>
     </div>
 </section>
 
@@ -58,28 +58,28 @@
                 <strong>&nbsp;Indexing</strong>
                 <span class="muted small">: done once per document, ahead of time</span>
             </div>
-            <a class="small" href="knowledge-base">Open the Knowledge Base →</a>
+            <a class="small" href="learn/knowledge-base">Open the Knowledge Base →</a>
         </div>
         <div class="flow">
-            <a class="flow-node" href="knowledge-base">
+            <a class="flow-node" href="learn/knowledge-base">
                 <span class="flow-icon"><Icon Name="file" /></span>
                 <strong>Load documents</strong>
                 <span>Text and Markdown files, or pasted content.</span>
             </a>
             <div class="flow-arrow"><Icon Name="arrow-right" /></div>
-            <a class="flow-node" href="chunking-lab">
+            <a class="flow-node" href="learn/chunking-lab">
                 <span class="flow-icon"><Icon Name="scissors" /></span>
                 <strong>Chunk</strong>
                 <span>Split into small overlapping passages.</span>
             </a>
             <div class="flow-arrow"><Icon Name="arrow-right" /></div>
-            <a class="flow-node" href="search-lab">
+            <a class="flow-node" href="learn/search-lab">
                 <span class="flow-icon"><Icon Name="cpu" /></span>
                 <strong>Embed</strong>
                 <span>Turn each chunk into a vector of numbers.</span>
             </a>
             <div class="flow-arrow"><Icon Name="arrow-right" /></div>
-            <a class="flow-node" href="knowledge-base">
+            <a class="flow-node" href="learn/knowledge-base">
                 <span class="flow-icon"><Icon Name="database" /></span>
                 <strong>Store</strong>
                 <span>Save vectors + text in a vector store.</span>
@@ -94,34 +94,34 @@
                 <strong>&nbsp;Querying</strong>
                 <span class="muted small">: runs for every question</span>
             </div>
-            <a class="small" href="ask">Watch it run on the Ask page →</a>
+            <a class="small" href="learn/ask">Watch it run on the Ask page →</a>
         </div>
         <div class="flow">
-            <a class="flow-node" href="ask">
+            <a class="flow-node" href="learn/ask">
                 <span class="flow-icon"><Icon Name="message" /></span>
                 <strong>Question</strong>
                 <span>The user asks something in plain language.</span>
             </a>
             <div class="flow-arrow"><Icon Name="arrow-right" /></div>
-            <a class="flow-node" href="search-lab">
+            <a class="flow-node" href="learn/search-lab">
                 <span class="flow-icon"><Icon Name="cpu" /></span>
                 <strong>Embed query</strong>
                 <span>Same embedding model as the documents.</span>
             </a>
             <div class="flow-arrow"><Icon Name="arrow-right" /></div>
-            <a class="flow-node" href="search-lab">
+            <a class="flow-node" href="learn/search-lab">
                 <span class="flow-icon"><Icon Name="search" /></span>
                 <strong>Retrieve</strong>
                 <span>Top-K most similar chunks (cosine similarity).</span>
             </a>
             <div class="flow-arrow"><Icon Name="arrow-right" /></div>
-            <a class="flow-node" href="ask">
+            <a class="flow-node" href="learn/ask">
                 <span class="flow-icon"><Icon Name="layers" /></span>
                 <strong>Augment</strong>
                 <span>Insert chunks into a grounded prompt.</span>
             </a>
             <div class="flow-arrow"><Icon Name="arrow-right" /></div>
-            <a class="flow-node" href="ask">
+            <a class="flow-node" href="learn/ask">
                 <span class="flow-icon"><Icon Name="sparkles" /></span>
                 <strong>Generate</strong>
                 <span>The LLM answers and cites [sources].</span>
@@ -135,12 +135,12 @@
         <h2 class="card-title"><Icon Name="map" /> Suggested tour</h2>
         <p class="card-subtitle">Follow the numbered pages in the sidebar. Each page explains what it shows.</p>
         <ol class="stack-sm" style="padding-left:1.1rem">
-            <li><a href="concepts"><strong>RAG Concepts</strong></a>: read the theory behind every step (10 min).</li>
-            <li><a href="knowledge-base"><strong>Knowledge Base</strong></a>: see the sample documents, add your own, inspect their chunks and vectors.</li>
-            <li><a href="chunking-lab"><strong>Chunking Lab</strong></a>: play with chunk size, overlap and strategy and watch the chunks change live.</li>
-            <li><a href="search-lab"><strong>Retrieval Lab</strong></a>: run similarity search only, without an LLM, and compare any two texts.</li>
-            <li><a href="ask"><strong>Ask</strong></a>: run the full pipeline and inspect every intermediate result, including the final prompt.</li>
-            <li><a href="configuration"><strong>Configuration</strong></a>: switch to Ollama or Claude for real semantic search and generation.</li>
+            <li><a href="learn/concepts"><strong>RAG Concepts</strong></a>: read the theory behind every step (10 min).</li>
+            <li><a href="learn/knowledge-base"><strong>Knowledge Base</strong></a>: see the sample documents, add your own, inspect their chunks and vectors.</li>
+            <li><a href="learn/chunking-lab"><strong>Chunking Lab</strong></a>: play with chunk size, overlap and strategy and watch the chunks change live.</li>
+            <li><a href="learn/search-lab"><strong>Retrieval Lab</strong></a>: run similarity search only, without an LLM, and compare any two texts.</li>
+            <li><a href="learn/ask"><strong>Ask</strong></a>: run the full pipeline and inspect every intermediate result, including the final prompt.</li>
+            <li><a href="learn/configuration"><strong>Configuration</strong></a>: switch to Ollama or Claude for real semantic search and generation.</li>
         </ol>
     </div>
 
@@ -156,6 +156,6 @@
             <li><Icon Name="check" /> Grounded prompt template with numbered citations</li>
             <li><Icon Name="check" /> Streaming generation via <code>IChatClient</code> (offline, Ollama or Claude)</li>
         </ul>
-        <p class="small muted mt-2 mb-0">Hybrid search, re-ranking, query rewriting, evaluation and more are planned for the next levels. See the <a href="concepts#roadmap">roadmap</a>.</p>
+        <p class="small muted mt-2 mb-0">Hybrid search, re-ranking, query rewriting, evaluation and more are planned for the next levels. See the <a href="learn/concepts#roadmap">roadmap</a>.</p>
     </div>
 </section>

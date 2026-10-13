@@ -1,0 +1,17 @@
+@* A coloured file-type tile (PDF, Word, Markdown…). *@
+<span class="file-badge @Format.CssClass @(Large ? "is-large" : null)" title="@Format.Label">@Short</span>
+
+@code {
+    [Parameter, EditorRequired] public SourceDocument Document { get; set; } = default!;
+    [Parameter] public bool Large { get; set; }
+
+    private DocumentFormat Format => DocumentFormat.From(Document);
+
+    private string Short => Format.Label switch
+    {
+        "Markdown" => "MD",
+        "Word" => "DOC",
+        "Sample" => "MD",
+        var label => label.ToUpperInvariant(),
+    };
+}

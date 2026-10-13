@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 using RagPoc.Core.Prompting;
-using RagPoc.Infrastructure.Text;
+using RagPoc.Core.Text;
 
 namespace RagPoc.Infrastructure.Chat;
 
