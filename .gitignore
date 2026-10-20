@@ -9,3 +9,9 @@ TestResults/
 
 # Local installers and reference material
 Ollama Setup/
+
+# Sourcebook (on its own branch) build output and local data, so they stay hidden on every branch
+node_modules/
+sourcebook/web/dist/
+sourcebook/web/coverage/
+sourcebook/**/data/

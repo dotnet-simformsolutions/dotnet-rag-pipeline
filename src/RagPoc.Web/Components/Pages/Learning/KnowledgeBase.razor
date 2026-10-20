@@ -1,5 +1,8 @@
 @page "/learn/knowledge-base"
+@implements IDisposable
 @inject IDocumentIngestionService Ingestion
+@inject DocumentUploadService Uploads
+@inject ILogger<KnowledgeBase> Logger
 @inject IDocumentStore DocumentStore
 @inject IVectorStore VectorStore
 @inject SampleDocumentLoader SampleLoader
@@ -168,6 +171,7 @@
     private string content = string.Empty;
     private string source = "Pasted text";
 
+    private readonly CancellationTokenSource cancellation = new();
     private IngestionResult? lastResult;
     private bool isBusy;
     private bool confirmClear;
@@ -198,20 +202,23 @@
             return;
         }
 
-        using var reader = new StreamReader(file.OpenReadStream(MaxFileSize));
-        content = await reader.ReadToEndAsync();
-        source = $"Upload · {file.Name}";
-        if (string.IsNullOrWhiteSpace(title))
+        await RunBusyAsync(async () =>
         {
-            title = Path.GetFileNameWithoutExtension(file.Name);
-        }
+            using var reader = new StreamReader(file.OpenReadStream(MaxFileSize, cancellation.Token));
+            content = await reader.ReadToEndAsync(cancellation.Token);
+            source = $"Upload · {file.Name}";
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                title = Path.GetFileNameWithoutExtension(file.Name);
+            }
+        });
     }
 
     private async Task IngestAsync()
     {
         await RunBusyAsync(async () =>
         {
-            lastResult = await Ingestion.IngestAsync(new IngestionRequest(title, content, source, chunking with { }));
+            lastResult = await Ingestion.IngestAsync(new IngestionRequest(title, content, source, chunking with { }), cancellation.Token);
             ShowMessage($"\"{lastResult.Document.Title}\" was added with {lastResult.Chunks.Count} chunks.", error: false);
             title = content = string.Empty;
             source = "Pasted text";
@@ -231,7 +238,7 @@
     {
         await RunBusyAsync(async () =>
         {
-            await Ingestion.DeleteAsync(document.Id);
+            await Uploads.DeleteAsync(document.Id);
             ShowMessage($"\"{document.Title}\" was removed.", error: false);
         });
     }
@@ -246,7 +253,7 @@
 
         await RunBusyAsync(async () =>
         {
-            await Ingestion.ClearAsync();
+            await Uploads.ClearAsync();
             lastResult = null;
             ShowMessage("The knowledge base was cleared.", error: false);
         });
@@ -264,17 +271,29 @@
         }
         catch (ArgumentException ex)
         {
+            // Chunking settings and document validation: these messages are written for the user.
             ShowMessage(ex.Message, error: true);
         }
-        catch (HttpRequestException ex)
+        catch (OperationCanceledException)
         {
-            ShowMessage($"Could not reach the embedding provider ({Providers.EmbeddingProvider}): {ex.Message}", error: true);
+            // The page was closed mid-operation; nothing to show.
+        }
+        catch (Exception ex)
+        {
+            // UI boundary: provider down, file read failure or anything unexpected. Log it and keep the circuit alive.
+            ShowMessage(UiErrors.Embedding(Logger, ex, "Knowledge base operation", Providers), error: true);
         }
         finally
         {
             isBusy = false;
             Refresh();
         }
+    }
+
+    public void Dispose()
+    {
+        cancellation.Cancel();
+        cancellation.Dispose();
     }
 
     private void ShowMessage(string text, bool error)

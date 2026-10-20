@@ -4,6 +4,8 @@
 @inject AiProviderInfo Providers
 @inject IDocumentStore Documents
 @inject DocumentViewerState Viewer
+@inject UsageLimiter Limits
+@inject ILogger<AnswerView> Logger
 
 @* Runs RAG for one ConversationTurn (search → prompt → stream) and shows the answer with its numbered sources. *@
 <div class="answer @(Compact ? "is-compact" : null)">
@@ -104,10 +106,20 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (Turn.Status == TurnStatus.Pending)
+        if (Turn.Status != TurnStatus.Pending)
         {
-            await RunAsync();
+            return;
         }
+
+        if (Limits.IsTooLong(Turn.Question) || !Limits.TryStartAnswer())
+        {
+            Turn.Status = TurnStatus.Failed;
+            Turn.Error = Limits.IsTooLong(Turn.Question) ? Limits.QuestionTooLongMessage : UsageLimiter.TooManyAnswersMessage;
+            await OnFinished.InvokeAsync();
+            return;
+        }
+
+        await RunAsync();
     }
 
     private async Task RunAsync()
@@ -146,9 +158,9 @@
         }
         catch (Exception ex)
         {
-            // UI boundary: provider failures (network, auth, model not found…) are shown instead of crashing the circuit.
+            // UI boundary: provider failures (network, auth, model not found…) are logged, and a safe message is shown instead of crashing the circuit.
             Turn.Status = TurnStatus.Failed;
-            Turn.Error = ex.Message;
+            Turn.Error = UiErrors.Answer(Logger, ex, "Answering a question", Providers);
         }
         finally
         {

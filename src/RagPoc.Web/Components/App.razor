@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <link rel="stylesheet" href="@Assets["demo.css"]" />
     <link rel="stylesheet" href="@Assets["RagPoc.Web.styles.css"]" />
-    <ImportMap />
+    <ImportMap nonce="@SecurityHeaders.GetNonce(HttpContext)" />
     <HeadOutlet @rendermode="InteractiveServer" />
 </head>
 
@@ -23,3 +23,7 @@
 </body>
 
 </html>
+
+@code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+}

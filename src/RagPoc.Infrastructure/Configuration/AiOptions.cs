@@ -55,7 +55,8 @@ public sealed class AnthropicOptions
 {
     public string Model { get; set; } = "claude-opus-5-5";
 
-    public int MaxOutputTokens { get; set; } = 16000;
+    /// <summary>A short, cited answer needs about 1,000–2,000 tokens; the cap bounds the cost of every request.</summary>
+    public int MaxOutputTokens { get; set; } = 2048;
 
     /// <summary>
     /// Optional. Prefer user-secrets or the ANTHROPIC_API_KEY environment variable,

@@ -7,6 +7,8 @@
 @inject IVectorStore VectorStore
 @inject AiProviderInfo Providers
 @inject IOptions<RetrievalOptions> RetrievalDefaults
+@inject UsageLimiter Limits
+@inject ILogger<Ask> Logger
 
 <PageTitle>Ask · RAG.NET</PageTitle>
 
@@ -42,7 +44,8 @@
 
 <div class="card mb-3">
     <form class="ask-form" @onsubmit="AskAsync">
-        <input class="input input-lg" @bind="question" @bind:event="oninput" placeholder="e.g. How many days of annual leave do I get?" disabled="@isRunning" />
+        <input class="input input-lg" @bind="question" @bind:event="oninput" placeholder="e.g. How many days of annual leave do I get?" disabled="@isRunning"
+               maxlength="@Limits.Options.MaxQuestionLength" />
         @if (isRunning)
         {
             <button class="btn btn-lg" type="button" @onclick="Stop"><Icon Name="x" /> Stop</button>
@@ -291,6 +294,12 @@
         }
 
         ResetRun();
+        if (Limits.IsTooLong(question) || !Limits.TryStartAnswer())
+        {
+            error = Limits.IsTooLong(question) ? Limits.QuestionTooLongMessage : UsageLimiter.TooManyAnswersMessage;
+            return;
+        }
+
         askedQuestion = question.Trim();
         isRunning = true;
         cancellation = new CancellationTokenSource();
@@ -327,9 +336,9 @@
         }
         catch (Exception ex)
         {
-            // UI boundary: any provider failure (network, auth, model not found…) is shown to the user instead of crashing the circuit.
+            // UI boundary: any provider failure (network, auth, model not found…) is logged and reported instead of crashing the circuit.
             MarkRunningSteps(StepStatus.Failed);
-            error = ex.Message;
+            error = UiErrors.Answer(Logger, ex, "Learning portal answer", Providers);
         }
         finally
         {

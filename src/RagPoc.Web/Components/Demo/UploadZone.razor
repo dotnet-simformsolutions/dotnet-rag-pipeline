@@ -1,6 +1,7 @@
 @implements IDisposable
 @inject DocumentUploadService Uploads
 @inject AiProviderInfo Providers
+@inject ILogger<UploadZone> Logger
 
 @* Drag-and-drop (or browse) upload of several files at once. Each file is read, chunked, embedded and indexed in turn. *@
 <div class="upload-zone @(isDragging ? "is-dragging" : null) @(Compact ? "is-compact" : null) @(IsBusy ? "is-busy" : null)"
@@ -121,6 +122,17 @@
         }
 
         var files = e.GetMultipleFiles(DocumentUploadService.MaxFilesPerUpload);
+        var totalBytes = files.Sum(f => f.Size);
+        if (totalBytes > Uploads.MaxUploadBytes)
+        {
+            queue.Add(new QueueItem($"{files.Count} files", totalBytes)
+            {
+                Status = UploadStatus.Failed,
+                Error = $"Please upload at most {DocumentFormat.FileSize(Uploads.MaxUploadBytes)} at a time.",
+            });
+            return;
+        }
+
         var items = files.Select(f => new QueueItem(f.Name, f.Size)).ToList();
         queue.AddRange(items);
 
@@ -154,18 +166,25 @@
             item.Status = UploadStatus.Done;
             await OnUploaded.InvokeAsync(item.Outcome);
         }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidDataException or IOException or ArgumentException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidDataException)
         {
-            // Expected per-file problems (damaged, scanned, empty, too large): show them next to the file and continue.
+            // Expected per-file problems (damaged, scanned, empty, too large). The document readers word these
+            // messages for users, so show them next to the file and continue.
             Fail(item, ex.Message);
-        }
-        catch (HttpRequestException ex)
-        {
-            Fail(item, $"The embedding provider ({Providers.EmbeddingProvider}) could not be reached: {ex.Message}");
         }
         catch (OperationCanceledException)
         {
             Fail(item, "Cancelled.");
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException)
+        {
+            Logger.LogWarning(ex, "Upload of {FileName} could not be read", file.Name);
+            Fail(item, "The file could not be read. Please try again.");
+        }
+        catch (Exception ex)
+        {
+            // UI boundary: provider down, or anything unexpected. Log it, show a safe message and keep the circuit alive.
+            Fail(item, UiErrors.Embedding(Logger, ex, "Upload", Providers));
         }
     }
 

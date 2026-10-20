@@ -1,11 +1,11 @@
 @page "/library"
 @inject IDocumentStore Documents
 @inject IVectorStore VectorStore
-@inject IDocumentIngestionService Ingestion
 @inject SampleDocumentLoader Samples
 @inject DocumentUploadService Uploads
 @inject DocumentViewerState Viewer
 @inject AiProviderInfo Providers
+@inject ILogger<Library> Logger
 
 <PageTitle>Library · Knowledge Hub</PageTitle>
 
@@ -127,7 +127,7 @@ else
     {
         await RunBusyAsync(async () =>
         {
-            await Ingestion.DeleteAsync(document.Id);
+            await Uploads.DeleteAsync(document.Id);
             ShowMessage($"\"{document.Title}\" was removed.", error: false);
         });
     }
@@ -142,7 +142,7 @@ else
 
         await RunBusyAsync(async () =>
         {
-            await Ingestion.ClearAsync();
+            await Uploads.ClearAsync();
             ShowMessage("The library was cleared.", error: false);
         });
     }
@@ -157,9 +157,9 @@ else
         {
             await operation();
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex)
         {
-            ShowMessage($"Could not reach the embedding provider ({Providers.EmbeddingProvider}): {ex.Message}", error: true);
+            ShowMessage(UiErrors.Embedding(Logger, ex, "Library operation", Providers), error: true);
         }
         finally
         {

@@ -58,6 +58,36 @@ public class DocumentTextExtractorTests
     }
 
     [Fact]
+    public async Task A_word_document_that_decompresses_far_beyond_its_size_is_rejected()
+    {
+        // ~20 MB of identical XML compresses to a few KB: the shape of a zip bomb.
+        using var docx = new MemoryStream();
+        using (var zip = new ZipArchive(docx, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            await using var writer = new StreamWriter(zip.CreateEntry("word/document.xml", CompressionLevel.SmallestSize).Open());
+            await writer.WriteAsync("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>");
+            await writer.WriteAsync(new string('a', 20 * 1024 * 1024));
+            await writer.WriteAsync("</w:t></w:r></w:p></w:body></w:document>");
+        }
+
+        docx.Position = 0;
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => _extractor.ExtractAsync(docx, "bomb.docx"));
+
+        Assert.Equal(DocxDocumentReader.TooLargeMessage, error.Message);
+    }
+
+    [Fact]
+    public async Task Html_with_thousands_of_unclosed_tags_fails_fast_instead_of_stalling()
+    {
+        using var html = Utf8(string.Concat(Enumerable.Repeat("<script", 300_000)));
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => _extractor.ExtractAsync(html, "evil.html"));
+
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(30), $"Took {stopwatch.Elapsed}.");
+    }
+
+    [Fact]
     public async Task Csv_rows_become_self_describing_sentences()
     {
         using var csv = Utf8("Name,Team,Days\nAlice,Finance,12\n\"Bob, Jr.\",IT,\"8\"\n");

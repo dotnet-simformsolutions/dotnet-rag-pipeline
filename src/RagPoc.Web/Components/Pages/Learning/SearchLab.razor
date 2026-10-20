@@ -6,6 +6,7 @@
 @inject IEmbeddingGenerator<string, Embedding<float>> EmbeddingGenerator
 @inject AiProviderInfo Providers
 @inject IOptions<RetrievalOptions> RetrievalDefaults
+@inject ILogger<SearchLab> Logger
 
 <PageTitle>Retrieval Lab · RAG.NET</PageTitle>
 
@@ -32,7 +33,7 @@
 
 <div class="card mb-3">
     <form class="ask-form" @onsubmit="SearchAsync">
-        <input class="input input-lg" @bind="query" @bind:event="oninput" placeholder="Search the knowledge base…" disabled="@isSearching" />
+        <input class="input input-lg" @bind="query" @bind:event="oninput" placeholder="Search the knowledge base…" disabled="@isSearching" maxlength="1000" />
         <button class="btn btn-primary btn-lg" type="submit" disabled="@(isSearching || string.IsNullOrWhiteSpace(query))">
             <Icon Name="search" /> Search
         </button>
@@ -188,9 +189,14 @@
         {
             result = await Pipeline.RetrieveAsync(query.Trim(), options with { });
         }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or ArgumentException)
+        catch (ArgumentException ex)
         {
+            // Retrieval settings validation: written for the user.
             error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            error = UiErrors.Embedding(Logger, ex, "Retrieval lab search", Providers);
         }
         finally
         {
@@ -206,9 +212,9 @@
             var embeddings = await EmbeddingGenerator.GenerateAsync([textA, textB]);
             similarity = VectorMath.CosineSimilarity(embeddings[0].Vector.Span, embeddings[1].Vector.Span);
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex)
         {
-            error = ex.Message;
+            error = UiErrors.Embedding(Logger, ex, "Retrieval lab comparison", Providers);
         }
     }
 

@@ -45,12 +45,22 @@ public sealed partial class DocumentIngestionService(
                 Guid.NewGuid(), documentId, title, chunk.Index, chunk.Text, chunk.StartOffset, chunk.EndOffset, embedding))
             .ToList();
 
-        await vectorStore.UpsertAsync(chunks, cancellationToken);
-        await keywordIndex.UpsertAsync(chunks, cancellationToken);
-
+        // Register the document before its chunks become searchable, so a search running in between never returns
+        // a chunk whose document is unknown. Deletion runs in the opposite order for the same reason.
         var document = new SourceDocument(
             documentId, title, content, request.Source, DateTimeOffset.UtcNow, chunks.Count, request.Chunking);
         documentStore.Add(document);
+
+        try
+        {
+            await vectorStore.UpsertAsync(chunks, cancellationToken);
+            await keywordIndex.UpsertAsync(chunks, cancellationToken);
+        }
+        catch
+        {
+            await DeleteAsync(documentId, CancellationToken.None);
+            throw;
+        }
 
         LogIngested(title, chunks.Count, chunkingDuration.TotalMilliseconds, embeddingDuration.TotalMilliseconds);
         return new IngestionResult(document, chunks, chunkingDuration, embeddingDuration);
