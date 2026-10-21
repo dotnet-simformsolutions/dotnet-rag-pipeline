@@ -11,6 +11,12 @@ that share the same knowledge base:
 > **Level 1: Basics.** Ingestion, chunking, embeddings, vector search, prompt augmentation and streaming generation.
 > The demo adds hybrid search (BM25 + vectors) and PDF / Word / HTML / CSV document loaders on top.
 
+## Video walkthrough
+
+[▶ Watch the 4½-minute walkthrough](docs/video/RAG.NET-walkthrough.mp4) (MP4, 1080p, 10 MB, with
+[subtitles](docs/video/RAG.NET-walkthrough.srt)). It covers how the pipeline works, how the AI library is configured
+in code, and a live demo with local Ollama models.
+
 ## Contents
 
 1. [Prerequisites](#prerequisites)
@@ -224,7 +230,7 @@ and errors are logged in full but shown to users without internal details.
 | *The embedding provider (Ollama) could not be reached: 404 (Not Found)* | The embedding model isn't installed | `ollama pull nomic-embed-text`, then restart the app |
 | Asking a question fails with 404 | The chat model isn't installed | `ollama pull qwen3.5:4b` (or whatever `AI:Ollama:ChatModel` names) |
 | *Could not be reached* / connection refused | Ollama isn't running | Start the Ollama app or run `ollama serve` |
-| The answer spinner keeps running with no text | Small local models can be slow on a CPU, and reasoning models such as Qwen think before they write | Wait a little longer, or try another model in `AI:Ollama:ChatModel` (e.g. `ollama pull llama3.2`) |
+| The answer spinner keeps running with no text | Reasoning models such as Qwen think before they write, which can take minutes on a CPU | Keep `AI:Ollama:Think` set to `false` (the default in `appsettings.json`), or try another model in `AI:Ollama:ChatModel` (e.g. `ollama pull llama3.2`) |
 | Search returns too much or too little | Similarity thresholds don't suit the embedder | Tune `Rag:Search:MinSemanticScore` (about `0.5` for Ollama, `0.15` for Local) and `Rag:Retrieval:MinScore` (about `0.4` for Ollama, `0.10` for Local) |
 | `dotnet build` fails with *file is locked by RagPoc.Web* | The app is still running, e.g. in Visual Studio | Stop the app, then build again |
 | Uploaded documents are gone | The stores are in memory | Upload them again after each restart |
@@ -281,6 +287,7 @@ providers is a configuration change. Settings in `src/RagPoc.Web/appsettings.jso
 | `AI:Ollama:Endpoint` | `http://localhost:11434` | Where Ollama is listening |
 | `AI:Ollama:EmbeddingModel` | `nomic-embed-text` | Any Ollama embedding model |
 | `AI:Ollama:ChatModel` | `qwen3.5:4b` | Any Ollama chat model, e.g. `llama3.2` |
+| `AI:Ollama:Think` | `false` | Reasoning models (e.g. qwen3.5) "think" before answering, which takes minutes on a CPU. `false` answers directly (seconds), `true` turns thinking on, and leaving it out keeps the model's default |
 | `AI:Anthropic:Model` | `claude-opus-5-5` | Claude model ID |
 | `Rag:Chunking:Strategy` / `ChunkSize` / `ChunkOverlap` | `Sentence` / `500` / `100` | How documents are split into passages |
 | `Rag:Retrieval:TopK` / `MinScore` | `4` / `0.10` | Passages given to the model in the learning portal's pipeline |

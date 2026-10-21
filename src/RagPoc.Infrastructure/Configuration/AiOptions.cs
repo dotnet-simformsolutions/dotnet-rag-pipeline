@@ -49,6 +49,12 @@ public sealed class OllamaOptions
     public string ChatModel { get; set; } = "llama3.2";
 
     public string EmbeddingModel { get; set; } = "nomic-embed-text";
+
+    /// <summary>
+    /// Reasoning models (e.g. qwen3) "think" before they answer, which can take minutes on a CPU. Answering from
+    /// given passages rarely needs it. <c>false</c> turns thinking off, <c>true</c> on; null keeps the model's default.
+    /// </summary>
+    public bool? Think { get; set; }
 }
 
 public sealed class AnthropicOptions

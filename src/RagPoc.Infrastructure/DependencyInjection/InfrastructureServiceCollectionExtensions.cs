@@ -27,7 +27,15 @@ public static class InfrastructureServiceCollectionExtensions
         services.Configure<AiOptions>(section);
 
         services.AddEmbeddingGenerator(_ => CreateEmbeddingGenerator(options)).UseLogging();
-        services.AddChatClient(_ => CreateChatClient(options)).UseLogging();
+
+        var chat = services.AddChatClient(_ => CreateChatClient(options));
+        if (options.ChatProvider == ChatProvider.Ollama && options.Ollama.Think is { } think)
+        {
+            // OllamaSharp sends the "think" option to Ollama; it is read from ChatOptions.AdditionalProperties.
+            chat.ConfigureOptions(chatOptions => (chatOptions.AdditionalProperties ??= new())["think"] = think);
+        }
+
+        chat.UseLogging();
         services.AddSingleton(Describe(options));
 
         return services;
