@@ -51,6 +51,7 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
 
         if (content.CanSeek)
         {
+            await EnsureContentMatchesExtensionAsync(content, Path.GetExtension(fileName), cancellationToken);
             return await ExtractAsync(reader, content, fileName, cancellationToken);
         }
 
@@ -58,8 +59,44 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
         await using var buffer = new MemoryStream();
         await content.CopyToAsync(buffer, cancellationToken);
         buffer.Position = 0;
+        await EnsureContentMatchesExtensionAsync(buffer, Path.GetExtension(fileName), cancellationToken);
         return await ExtractAsync(reader, buffer, fileName, cancellationToken);
     }
+
+    /// <summary>
+    /// The extension is chosen by whoever uploads the file, so the first bytes are checked too: a PDF must carry the
+    /// PDF header, a .docx must be a ZIP archive, and text formats must not contain binary data. A renamed executable
+    /// or archive is rejected before any parser sees it.
+    /// </summary>
+    private static async Task EnsureContentMatchesExtensionAsync(Stream stream, string extension, CancellationToken cancellationToken)
+    {
+        var start = stream.Position;
+        var head = new byte[Math.Min(SignatureBytes, stream.Length - start)];
+        await stream.ReadExactlyAsync(head, cancellationToken);
+        stream.Position = start;
+
+        var matches = extension.ToLowerInvariant() switch
+        {
+            ".pdf" => head.AsSpan(0, Math.Min(head.Length, 1024)).IndexOf("%PDF-"u8) >= 0,
+            ".docx" => head.AsSpan().StartsWith("PK\u0003\u0004"u8),
+            _ => IsText(head),
+        };
+
+        if (!matches)
+        {
+            throw new InvalidDataException($"The file's content doesn't match its \"{extension}\" extension.");
+        }
+    }
+
+    /// <summary>Text has no NUL bytes, except UTF-16 / UTF-32 text, which announces itself with a byte-order mark.</summary>
+    private static bool IsText(ReadOnlySpan<byte> head) =>
+        head.StartsWith(Utf16LittleEndianBom) || head.StartsWith(Utf16BigEndianBom) || head.IndexOf((byte)0) < 0;
+
+    private static ReadOnlySpan<byte> Utf16LittleEndianBom => [0xFF, 0xFE];
+
+    private static ReadOnlySpan<byte> Utf16BigEndianBom => [0xFE, 0xFF];
+
+    private const int SignatureBytes = 8 * 1024;
 
     private static async Task<ExtractedDocument> ExtractAsync(IDocumentReader reader, Stream stream, string fileName, CancellationToken cancellationToken)
     {

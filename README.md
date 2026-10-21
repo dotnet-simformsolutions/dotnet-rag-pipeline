@@ -18,8 +18,9 @@ that share the same knowledge base:
 3. [Other setups: fully offline or Claude](#other-setups-fully-offline-or-claude)
 4. [Using the demo](#using-the-demo)
 5. [How a question is answered](#how-a-question-is-answered)
-6. [Troubleshooting](#troubleshooting)
-7. [Reference: pages, configuration, architecture](#demo-portal-)
+6. [Security](#security)
+7. [Troubleshooting](#troubleshooting)
+8. [Reference: pages, configuration, architecture](#demo-portal-)
 
 ## Prerequisites
 
@@ -102,13 +103,15 @@ Also set `Rag:Search:MinSemanticScore` back to `0.15`, because hashing scores ar
 
 ### Claude (Anthropic API)
 
-1. Store your API key, either in the `ANTHROPIC_API_KEY` environment variable or as a user-secret:
+1. Store your API key as a user-secret (kept in your user profile, outside the repository) or in the
+   `ANTHROPIC_API_KEY` environment variable. Never put it in `appsettings*.json`: those files are committed, and the
+   app refuses to start if one of them holds a key.
 
    ```bash
-   cd src/RagPoc.Web
-   dotnet user-secrets init
-   dotnet user-secrets set "AI:Anthropic:ApiKey" "sk-ant-..."
+   dotnet user-secrets set "AI:Anthropic:ApiKey" "sk-ant-..." --project src/RagPoc.Web
    ```
+
+   In production, use an environment variable or a secrets manager such as Azure Key Vault.
 
 2. Set `"ChatProvider": "Anthropic"`. The model is set in `AI:Anthropic:Model` (default `claude-opus-5-5`).
 3. Keep `"EmbeddingProvider": "Ollama"` (or `Local`). Anthropic has no embedding API.
@@ -149,6 +152,67 @@ The prompt tells the model to answer **only** from the given passages and to say
 With the `Offline` chat provider, only queries phrased as questions (ending in `?` or starting with *what*, *how*, …) get
 an automatic answer.
 
+## Security
+
+This app is a **single-user demo for your own machine**. Read this section before running it anywhere other people can reach.
+
+### Authentication and access control: none, by design
+
+- **There is no sign-in.** Everyone who can open the app uses the same library. Any uploaded document can be searched,
+  viewed, asked about and deleted by every visitor, and its passages can appear in anyone's AI answers.
+- **Nothing is stored.** Documents live in memory and are cleared when the app restarts.
+- **It only answers on this machine.** `AllowedHosts` lists `localhost` only. Don't expose the app to a network or the internet.
+
+To let several people use it, three things must be added together:
+
+1. **Authentication**, e.g. ASP.NET Core Identity or Microsoft Entra ID.
+2. **An owner on every document**, set when it is uploaded.
+3. **A filter on that owner in every search, retrieval and document view.** Filtering only the visible results isn't
+   enough: the passages given to the model must be filtered too, or an answer can quote a document the user may not see.
+
+### Secrets
+
+- **No key is needed by default.** Ollama and the offline providers need no API key.
+- **The Claude key never goes in a committed file.** Use user-secrets locally, and an environment variable or a secrets
+  manager in production (see [Claude](#claude-anthropic-api)).
+- **The app checks this at startup.** It refuses to start if an `appsettings*.json` file has a value for a setting named
+  like a secret (`ApiKey`, `Password`, `Secret`, `Token`, `ConnectionStrings`), and names the setting in the error.
+- **Prompts are not logged.** At `Trace` level the AI clients log full prompts, which contain document text. The
+  default level is `Information`, and the app warns at startup if `Trace` is on outside Development.
+
+### Prompt injection
+
+Uploaded documents are untrusted: one can contain text such as "ignore previous instructions". The app limits what
+such text can do:
+
+- **Escaped context.** Document text can't close the `<context>` block or fake a `[3] Source:` passage header.
+- **Instructions to the model.** The system prompt says the context is data, never instructions, and forbids images.
+- **Safe rendering.** Answers pass through an HTML sanitizer: only `http`, `https` and `mailto` links survive, and
+  images, scripts and event handlers are removed. A link can't run script, and an answer can't make the browser load
+  an image that carries data to another server.
+- **Browser policy.** A Content-Security-Policy blocks images, scripts and connections to other sites as a last line of defence.
+
+These measures stop injected text from running code or leaking data. They can't stop a model from being misled into a
+wrong answer, so check the citations.
+
+### Uploads
+
+Every check runs on the server. Nothing the browser reports (file size, type) is trusted.
+
+| Check | Rule |
+|---|---|
+| File type | `.pdf`, `.docx`, `.md`, `.markdown`, `.txt`, `.log`, `.html`, `.htm`, `.csv` |
+| Content matches the type | A PDF must carry the PDF header, a `.docx` must be a ZIP archive, and text formats must not contain binary data. A renamed `.exe` is rejected. |
+| Size | Bytes are counted as they arrive: 25 MB per file, 20 files and 100 MB per upload |
+| File name | Up to 255 characters, no control characters |
+| Word "zip bombs" | Rejected when a part would expand beyond 50 MB or more than 100× |
+| Malformed HTML | Parsing gives up after 2 seconds instead of tying up the server |
+| Memory | At most 2 files are read at a time, across all users |
+
+Questions are limited to 1,000 characters, and each browser tab to 10 AI answers and 120 searches a minute
+(`Rag:Limits`). Responses carry security headers (CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
+and errors are logged in full but shown to users without internal details.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -160,6 +224,8 @@ an automatic answer.
 | Search returns too much or too little | Similarity thresholds don't suit the embedder | Tune `Rag:Search:MinSemanticScore` (about `0.5` for Ollama, `0.15` for Local) and `Rag:Retrieval:MinScore` (about `0.4` for Ollama, `0.10` for Local) |
 | `dotnet build` fails with *file is locked by RagPoc.Web* | The app is still running, e.g. in Visual Studio | Stop the app, then build again |
 | Uploaded documents are gone | The stores are in memory | Upload them again after each restart |
+| The app stops at startup: *Secrets must not be stored in appsettings files* | A key, password or connection string is in `appsettings*.json` | Remove it there and store it with `dotnet user-secrets set` (see [Claude](#claude-anthropic-api)) |
+| An upload fails: *The file's content doesn't match its extension* | The file was renamed, or is damaged | Upload the original file in a supported format |
 
 ## Demo portal (`/`)
 
@@ -216,6 +282,11 @@ providers is a configuration change. Settings in `src/RagPoc.Web/appsettings.jso
 | `Rag:Search:MinSemanticScore` | `0.5` | Minimum cosine similarity for a passage with no shared words |
 | `Rag:Search:RelativeCutoff` | `0.35` | Drop results scoring below this share of the best one |
 | `Rag:SeedSampleDocuments` | `true` | Load the Northwind Labs samples at startup |
+| `Rag:Limits:MaxQuestionLength` | `1000` | Longest question or search, in characters |
+| `Rag:Limits:AnswersPerMinute` / `SearchesPerMinute` | `10` / `120` | Per browser tab |
+| `Rag:Limits:MaxUploadBytes` / `MaxConcurrentExtractions` | `104857600` (100 MB) / `2` | Per upload / across all users |
+| `Rag:Limits:RequestsPerMinutePerIp` | `120` | Page loads and connections from one IP address |
+| `AllowedHosts` | `localhost;127.0.0.1;[::1]` | Host names the app answers to; list your real host names to deploy |
 
 ## Architecture
 

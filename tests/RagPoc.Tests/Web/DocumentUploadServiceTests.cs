@@ -30,7 +30,43 @@ public class DocumentUploadServiceTests
     private Task<UploadOutcome> UploadAsync(string fileName, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
-        return _uploads.UploadAsync(new MemoryStream(bytes), fileName, bytes.Length);
+        return _uploads.UploadAsync(new MemoryStream(bytes), fileName);
+    }
+
+    [Fact]
+    public async Task The_real_size_is_enforced_whatever_the_browser_reports()
+    {
+        // A forward-only stream, like a browser upload, that delivers more than the limit.
+        using var oversized = new ForwardOnlyStream(new byte[DocumentUploadService.MaxFileSize + 1]);
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => _uploads.UploadAsync(oversized, "big.txt"));
+
+        Assert.Contains("larger than", error.Message, StringComparison.Ordinal);
+        Assert.Empty(_documents.GetAll());
+    }
+
+    [Theory]
+    [InlineData("setup.exe", typeof(NotSupportedException))]
+    [InlineData("", typeof(InvalidDataException))]
+    [InlineData("bad\nname.txt", typeof(InvalidDataException))]
+    public async Task Unsupported_or_malformed_file_names_are_rejected(string fileName, Type expected)
+    {
+        var error = await Record.ExceptionAsync(() => UploadAsync(fileName, "Some text."));
+
+        Assert.IsType(expected, error);
+    }
+
+    [Fact]
+    public async Task The_size_shown_is_the_number_of_bytes_received()
+    {
+        var outcome = await UploadAsync("notes.txt", "Twelve bytes");
+
+        Assert.Equal(12, outcome.File.SizeBytes);
+    }
+
+    private sealed class ForwardOnlyStream(byte[] data) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
     }
 
     [Fact]

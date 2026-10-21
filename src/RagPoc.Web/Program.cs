@@ -9,6 +9,9 @@ const string PerIpPolicy = "per-ip";
 
 var builder = WebApplication.CreateBuilder(args);
 
+// API keys and other secrets belong in user-secrets, environment variables or a secrets manager, never in committed config.
+ConfigurationSecrets.ThrowIfInJsonFiles(builder.Configuration);
+
 // UI
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();

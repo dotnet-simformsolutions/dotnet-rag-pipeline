@@ -26,6 +26,7 @@ public sealed class DocumentUploadService(
 {
     public const long MaxFileSize = 25 * 1024 * 1024;
     public const int MaxFilesPerUpload = 20;
+    private const int MaxFileNameLength = 255;
     private const string SourcePrefix = "Upload · ";
 
     private readonly ConcurrentDictionary<Guid, UploadedFile> _files = new();
@@ -49,15 +50,24 @@ public sealed class DocumentUploadService(
 
     public UploadedFile? GetFileInfo(Guid documentId) => _files.GetValueOrDefault(documentId);
 
-    public async Task<UploadOutcome> UploadAsync(Stream content, string fileName, long sizeBytes, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Validates and indexes one file. Everything is checked here on the server, whatever the browser claims: the name
+    /// and extension, the real number of bytes received, and (in the extractor) that the content matches the extension.
+    /// </summary>
+    public async Task<UploadOutcome> UploadAsync(Stream content, string fileName, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(content);
+        ValidateFileName(fileName);
         var stopwatch = Stopwatch.StartNew();
 
         ExtractedDocument extracted;
+        long sizeBytes;
         await _extractionSlots.WaitAsync(cancellationToken);
         try
         {
-            extracted = await extractor.ExtractAsync(content, fileName, cancellationToken);
+            await using var buffer = await ReadWithinLimitAsync(content, cancellationToken);
+            sizeBytes = buffer.Length;
+            extracted = await extractor.ExtractAsync(buffer, fileName, cancellationToken);
         }
         finally
         {
@@ -91,6 +101,40 @@ public sealed class DocumentUploadService(
         {
             nameLock.Release();
         }
+    }
+
+    private void ValidateFileName(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.Length > MaxFileNameLength || fileName.Any(char.IsControl))
+        {
+            throw new InvalidDataException("The file name is empty, too long or contains invalid characters.");
+        }
+
+        if (!IsSupported(fileName))
+        {
+            throw new NotSupportedException($"Unsupported file type. Use {string.Join(", ", SupportedExtensions)}.");
+        }
+    }
+
+    /// <summary>Copies the upload into memory, counting the bytes actually received, and stops once it exceeds the limit.</summary>
+    private static async Task<MemoryStream> ReadWithinLimitAsync(Stream content, CancellationToken cancellationToken)
+    {
+        var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = await content.ReadAsync(chunk, cancellationToken)) > 0)
+        {
+            if (buffer.Length + read > MaxFileSize)
+            {
+                await buffer.DisposeAsync();
+                throw new InvalidDataException($"The file is larger than {MaxFileSize / 1024 / 1024} MB.");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        buffer.Position = 0;
+        return buffer;
     }
 
     /// <summary>Removes a document from the knowledge base, together with what is known about its uploaded file.</summary>

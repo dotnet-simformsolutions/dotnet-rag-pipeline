@@ -162,7 +162,7 @@
         try
         {
             await using var stream = file.OpenReadStream(DocumentUploadService.MaxFileSize, cancellation.Token);
-            item.Outcome = await Uploads.UploadAsync(stream, file.Name, file.Size, cancellation.Token);
+            item.Outcome = await Uploads.UploadAsync(stream, file.Name, cancellation.Token);
             item.Status = UploadStatus.Done;
             await OnUploaded.InvokeAsync(item.Outcome);
         }

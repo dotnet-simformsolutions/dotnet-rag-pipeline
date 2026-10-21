@@ -128,6 +128,31 @@ public class DocumentTextExtractorTests
     }
 
     [Theory]
+    [InlineData("contract.pdf")]
+    [InlineData("contract.docx")]
+    [InlineData("notes.txt")]
+    [InlineData("page.html")]
+    public async Task A_renamed_binary_is_rejected_whatever_its_extension(string fileName)
+    {
+        // The start of a Windows executable: "MZ" followed by binary data with NUL bytes.
+        using var executable = new MemoryStream([0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00]);
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => _extractor.ExtractAsync(executable, fileName));
+
+        Assert.Contains("doesn't match", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Utf16_text_with_a_byte_order_mark_is_accepted()
+    {
+        using var text = new MemoryStream(Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("Hotel costs are capped.")).ToArray());
+
+        var document = await _extractor.ExtractAsync(text, "notes.txt");
+
+        Assert.Equal("Hotel costs are capped.", document.Text);
+    }
+
+    [Theory]
     [InlineData("Expenses must be\nsubmitted in time.", "Expenses must be submitted in time.")]
     [InlineData("A docu-\nment here.", "A document here.")]
     [InlineData("General Rules\nClaims are due.", "General Rules\nClaims are due.")]
