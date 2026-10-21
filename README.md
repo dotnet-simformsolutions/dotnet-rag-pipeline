@@ -202,10 +202,14 @@ Every check runs on the server. Nothing the browser reports (file size, type) is
 | Check | Rule |
 |---|---|
 | File type | `.pdf`, `.docx`, `.md`, `.markdown`, `.txt`, `.log`, `.html`, `.htm`, `.csv` |
-| Content matches the type | A PDF must carry the PDF header, a `.docx` must be a ZIP archive, and text formats must not contain binary data. A renamed `.exe` is rejected. |
+| Content matches the type | A PDF must start with the PDF header and a `.docx` with a ZIP header. Text formats must be valid UTF-8 (or UTF-16 with a byte-order mark) with no binary data anywhere in the file. A renamed `.exe` is rejected. |
+| Nothing appended | Data after a PDF's final `%%EOF`, or after the end of a `.docx` archive (including an archive comment), is rejected. This is a common way to hide a second file inside an innocent-looking one. |
+| Not damaged | PDFs are parsed strictly, with no repair, and their internal index must point to the right place. Every part of a `.docx` must decompress to its declared size and match its CRC-32 checksum. Duplicate or missing parts are rejected. Truncated files are rejected. |
+| No active content | PDFs: encryption, JavaScript, actions that launch programs or submit data, embedded files, file-attachment and media annotations, and XFA forms are rejected. Word: macros (also in a renamed `.docm`), ActiveX, embedded OLE programs, and external content such as remote templates are rejected. Ordinary web hyperlinks are allowed. |
+| Metadata | Titles from file properties are cut to one line of at most 200 characters, without control characters |
 | Size | Bytes are counted as they arrive: 25 MB per file, 20 files and 100 MB per upload |
 | File name | Up to 255 characters, no control characters |
-| Word "zip bombs" | Rejected when a part would expand beyond 50 MB or more than 100× |
+| Word "zip bombs" | Rejected when a part would expand beyond 50 MB (100 MB for the whole package), or a part over 1 MB expands more than 100× |
 | Malformed HTML | Parsing gives up after 2 seconds instead of tying up the server |
 | Memory | At most 2 files are read at a time, across all users |
 
@@ -226,6 +230,8 @@ and errors are logged in full but shown to users without internal details.
 | Uploaded documents are gone | The stores are in memory | Upload them again after each restart |
 | The app stops at startup: *Secrets must not be stored in appsettings files* | A key, password or connection string is in `appsettings*.json` | Remove it there and store it with `dotnet user-secrets set` (see [Claude](#claude-anthropic-api)) |
 | An upload fails: *The file's content doesn't match its extension* | The file was renamed, or is damaged | Upload the original file in a supported format |
+| An upload fails: *not valid UTF-8 text* | The text file uses an old encoding (e.g. Windows-1252) | Open it in an editor and save it as UTF-8 |
+| An upload fails: *encrypted*, *active content* or *hidden after its end* | The file is password-protected, contains scripts, macros or embedded files, or carries extra data | Remove the protection, or save a clean copy (e.g. *Print to PDF*, or *Save As* `.docx` in Word) |
 
 ## Demo portal (`/`)
 

@@ -49,54 +49,30 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
                 $"\"{Path.GetExtension(fileName)}\" files are not supported. Use one of: {string.Join(", ", SupportedExtensions)}.");
         }
 
-        if (content.CanSeek)
+        // The whole file is needed in memory: the integrity checks look at its end as well as its start, and ZIP (.docx)
+        // and PDF parsing need random access, which browser upload streams don't offer. Callers cap the size.
+        var buffer = content as MemoryStream;
+        if (buffer is null || !buffer.TryGetBuffer(out _))
         {
-            await EnsureContentMatchesExtensionAsync(content, Path.GetExtension(fileName), cancellationToken);
-            return await ExtractAsync(reader, content, fileName, cancellationToken);
+            buffer = new MemoryStream();
+            await content.CopyToAsync(buffer, cancellationToken);
+            buffer.Position = 0;
         }
 
-        // ZIP (.docx) and PDF parsing need random access; browser upload streams are forward-only.
-        await using var buffer = new MemoryStream();
-        await content.CopyToAsync(buffer, cancellationToken);
-        buffer.Position = 0;
-        await EnsureContentMatchesExtensionAsync(buffer, Path.GetExtension(fileName), cancellationToken);
-        return await ExtractAsync(reader, buffer, fileName, cancellationToken);
-    }
-
-    /// <summary>
-    /// The extension is chosen by whoever uploads the file, so the first bytes are checked too: a PDF must carry the
-    /// PDF header, a .docx must be a ZIP archive, and text formats must not contain binary data. A renamed executable
-    /// or archive is rejected before any parser sees it.
-    /// </summary>
-    private static async Task EnsureContentMatchesExtensionAsync(Stream stream, string extension, CancellationToken cancellationToken)
-    {
-        var start = stream.Position;
-        var head = new byte[Math.Min(SignatureBytes, stream.Length - start)];
-        await stream.ReadExactlyAsync(head, cancellationToken);
-        stream.Position = start;
-
-        var matches = extension.ToLowerInvariant() switch
+        try
         {
-            ".pdf" => head.AsSpan(0, Math.Min(head.Length, 1024)).IndexOf("%PDF-"u8) >= 0,
-            ".docx" => head.AsSpan().StartsWith("PK\u0003\u0004"u8),
-            _ => IsText(head),
-        };
-
-        if (!matches)
+            buffer.TryGetBuffer(out var bytes);
+            DocumentIntegrity.Validate(Path.GetExtension(fileName), bytes.AsSpan((int)buffer.Position));
+            return await ExtractAsync(reader, buffer, fileName, cancellationToken);
+        }
+        finally
         {
-            throw new InvalidDataException($"The file's content doesn't match its \"{extension}\" extension.");
+            if (!ReferenceEquals(buffer, content))
+            {
+                await buffer.DisposeAsync();
+            }
         }
     }
-
-    /// <summary>Text has no NUL bytes, except UTF-16 / UTF-32 text, which announces itself with a byte-order mark.</summary>
-    private static bool IsText(ReadOnlySpan<byte> head) =>
-        head.StartsWith(Utf16LittleEndianBom) || head.StartsWith(Utf16BigEndianBom) || head.IndexOf((byte)0) < 0;
-
-    private static ReadOnlySpan<byte> Utf16LittleEndianBom => [0xFF, 0xFE];
-
-    private static ReadOnlySpan<byte> Utf16BigEndianBom => [0xFE, 0xFF];
-
-    private const int SignatureBytes = 8 * 1024;
 
     private static async Task<ExtractedDocument> ExtractAsync(IDocumentReader reader, Stream stream, string fileName, CancellationToken cancellationToken)
     {
@@ -110,9 +86,31 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
                 : "The file does not contain any text.");
         }
 
-        var title = result.Title ?? MarkdownHeading(text) ?? TitleFromFileName(fileName);
+        var title = CleanTitle(result.Title) ?? MarkdownHeading(text) ?? TitleFromFileName(fileName);
         return new ExtractedDocument(title, text, reader.Format, result.PageCount);
     }
+
+    /// <summary>
+    /// Titles from file metadata (PDF info, Word properties) are set by whoever made the file and are shown in the UI
+    /// and the prompt, so they are cut to one short line with no control characters.
+    /// </summary>
+    private static string? CleanTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        var cleaned = RepeatedSpaces().Replace(ControlCharacters().Replace(LineBreaks().Replace(title, " "), string.Empty), " ").Trim();
+        return cleaned.Length switch
+        {
+            0 => null,
+            > MaxTitleLength => cleaned[..MaxTitleLength].TrimEnd() + "…",
+            _ => cleaned,
+        };
+    }
+
+    private const int MaxTitleLength = 200;
 
     /// <summary>Removes control characters and runs of spaces, then applies the standard ingestion normalisation.</summary>
     private static string Clean(string text)
@@ -152,4 +150,7 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
 
     [GeneratedRegex(@"[\s_\-]+")]
     private static partial Regex FileNameSeparators();
+
+    [GeneratedRegex(@"[\r\n\t]+")]
+    private static partial Regex LineBreaks();
 }

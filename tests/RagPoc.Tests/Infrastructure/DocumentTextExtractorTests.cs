@@ -35,21 +35,15 @@ public class DocumentTextExtractorTests
     [Fact]
     public async Task Reads_paragraphs_and_the_title_from_a_word_document()
     {
-        using var docx = new MemoryStream();
-        using (var zip = new ZipArchive(docx, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            await using var writer = new StreamWriter(zip.CreateEntry("word/document.xml").Open());
-            await writer.WriteAsync(
-                """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
-                <w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Onboarding Guide</w:t></w:r></w:p>
-                <w:p><w:r><w:t xml:space="preserve">New joiners get a laptop </w:t></w:r><w:r><w:t>on day one.</w:t></w:r></w:p>
-                </w:body></w:document>
-                """);
-        }
+        using var docx = new MemoryStream(TestDocuments.Docx(("word/document.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Onboarding Guide</w:t></w:r></w:p>
+            <w:p><w:r><w:t xml:space="preserve">New joiners get a laptop </w:t></w:r><w:r><w:t>on day one.</w:t></w:r></w:p>
+            </w:body></w:document>
+            """)));
 
-        docx.Position = 0;
         var document = await _extractor.ExtractAsync(docx, "onboarding.docx");
 
         Assert.Equal("Word", document.Format);
@@ -61,16 +55,9 @@ public class DocumentTextExtractorTests
     public async Task A_word_document_that_decompresses_far_beyond_its_size_is_rejected()
     {
         // ~20 MB of identical XML compresses to a few KB: the shape of a zip bomb.
-        using var docx = new MemoryStream();
-        using (var zip = new ZipArchive(docx, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            await using var writer = new StreamWriter(zip.CreateEntry("word/document.xml", CompressionLevel.SmallestSize).Open());
-            await writer.WriteAsync("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>");
-            await writer.WriteAsync(new string('a', 20 * 1024 * 1024));
-            await writer.WriteAsync("</w:t></w:r></w:p></w:body></w:document>");
-        }
+        using var docx = new MemoryStream(TestDocuments.Docx(CompressionLevel.SmallestSize,
+            ("word/document.xml", TestDocuments.WordBody(new string('a', 20 * 1024 * 1024)))));
 
-        docx.Position = 0;
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => _extractor.ExtractAsync(docx, "bomb.docx"));
 
         Assert.Equal(DocxDocumentReader.TooLargeMessage, error.Message);

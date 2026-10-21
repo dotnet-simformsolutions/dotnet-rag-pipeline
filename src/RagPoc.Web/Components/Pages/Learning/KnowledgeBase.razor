@@ -2,6 +2,7 @@
 @implements IDisposable
 @inject IDocumentIngestionService Ingestion
 @inject DocumentUploadService Uploads
+@inject IDocumentTextExtractor Extractor
 @inject ILogger<KnowledgeBase> Logger
 @inject IDocumentStore DocumentStore
 @inject IVectorStore VectorStore
@@ -204,12 +205,15 @@
 
         await RunBusyAsync(async () =>
         {
-            using var reader = new StreamReader(file.OpenReadStream(MaxFileSize, cancellation.Token));
-            content = await reader.ReadToEndAsync(cancellation.Token);
+            // Same server-side checks as the demo's uploads: valid text, no binary or appended data.
+            // OpenReadStream enforces the 2 MB limit on the bytes actually received.
+            await using var stream = file.OpenReadStream(MaxFileSize, cancellation.Token);
+            var document = await Extractor.ExtractAsync(stream, file.Name, cancellation.Token);
+            content = document.Text;
             source = $"Upload · {file.Name}";
             if (string.IsNullOrWhiteSpace(title))
             {
-                title = Path.GetFileNameWithoutExtension(file.Name);
+                title = document.Title;
             }
         });
     }
@@ -272,6 +276,11 @@
         catch (ArgumentException ex)
         {
             // Chunking settings and document validation: these messages are written for the user.
+            ShowMessage(ex.Message, error: true);
+        }
+        catch (InvalidDataException ex)
+        {
+            // A rejected file (damaged, not text, appended data): the document readers word these messages for users.
             ShowMessage(ex.Message, error: true);
         }
         catch (OperationCanceledException)
