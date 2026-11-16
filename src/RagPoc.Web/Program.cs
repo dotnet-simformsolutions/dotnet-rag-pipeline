@@ -48,6 +48,12 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseSecurityHeaders(app.Environment.IsDevelopment());
+
+// No sign-in: only this machine may connect, even if the app is started on a network address (see LocalClientsOnly).
+var allowRemoteClients = app.Configuration.GetValue(LocalClientsOnly.SettingName, defaultValue: false);
+WarnIfRemoteClientsAllowed(app, allowRemoteClients);
+app.UseLocalClientsOnly(allowRemoteClients);
+
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseHttpsRedirection();
 app.UseRateLimiter();
@@ -59,6 +65,18 @@ app.MapRazorComponents<App>()
     .RequireRateLimiting(PerIpPolicy);
 
 app.Run();
+
+static void WarnIfRemoteClientsAllowed(WebApplication app, bool allowRemoteClients)
+{
+    if (allowRemoteClients)
+    {
+#pragma warning disable CA1848 // One-off startup message; a LoggerMessage delegate would add nothing.
+        app.Logger.LogWarning(
+            "{Setting} is on: other machines may connect, and the app has no sign-in. Anyone who can reach it can read, " +
+            "ask about and delete every document. Put authentication in front of it.", LocalClientsOnly.SettingName);
+#pragma warning restore CA1848
+    }
+}
 
 // The AI clients are wrapped with UseLogging(), which logs full prompts (document contents) and answers at Trace level.
 static void WarnIfPromptsAreLogged(WebApplication app)

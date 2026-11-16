@@ -9,7 +9,7 @@
     <PackageVersion Include="Microsoft.Extensions.AI" Version="10.11.0" />
     <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.0" />
     <PackageVersion Include="Anthropic" Version="12.53.0" />
-    <PackageVersion Include="OllamaSharp" Version="5.5.0" />
+    <PackageVersion Include="OllamaSharp" Version="5.5.2" />
   </ItemGroup>
 
   <ItemGroup Label="Runtime">
@@ -23,7 +23,7 @@
 
   <ItemGroup Label="Documents and rendering">
     <PackageVersion Include="HtmlSanitizer" Version="9.2.1039" />
-    <PackageVersion Include="Markdig" Version="1.4.0" />
+    <PackageVersion Include="Markdig" Version="1.6.0" />
     <PackageVersion Include="PdfPig" Version="0.1.16" />
   </ItemGroup>
 

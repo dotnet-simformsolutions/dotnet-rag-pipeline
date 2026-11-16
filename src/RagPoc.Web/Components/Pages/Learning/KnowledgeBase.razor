@@ -286,6 +286,11 @@
             // A rejected file (damaged, not text, appended data): the document readers word these messages for users.
             ShowMessage(ex.Message, error: true);
         }
+        catch (KnowledgeBaseFullException ex)
+        {
+            // The library limits (Rag:Limits): the message says what to delete or change.
+            ShowMessage(ex.Message, error: true);
+        }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             // The page was closed mid-operation; nothing to show.

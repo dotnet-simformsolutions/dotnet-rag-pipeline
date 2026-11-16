@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using RagPoc.Core.Abstractions;
 using RagPoc.Core.Models;
 using RagPoc.Core.Text;
@@ -172,6 +173,15 @@ public sealed class InMemoryKeywordIndex : IKeywordIndex
         }
     }
 
+    public IReadOnlySet<string>? GetTerms(Guid chunkId)
+    {
+        lock (_gate)
+        {
+            // The set is built once per chunk and never changed afterwards, so it is safe to hand out.
+            return _chunks.TryGetValue(chunkId, out var indexed) ? indexed.Terms : null;
+        }
+    }
+
     public Task DeleteByDocumentAsync(Guid documentId, CancellationToken cancellationToken = default)
     {
         lock (_gate)
@@ -226,7 +236,7 @@ public sealed class InMemoryKeywordIndex : IKeywordIndex
             chunkIds.Add(chunk.Id);
         }
 
-        _chunks[chunk.Id] = new IndexedChunk(chunk, frequencies, tokens.Count);
+        _chunks[chunk.Id] = new IndexedChunk(chunk, frequencies, tokens.Count, frequencies.Keys.ToFrozenSet(StringComparer.Ordinal));
         _totalTerms += tokens.Count;
     }
 
@@ -253,5 +263,5 @@ public sealed class InMemoryKeywordIndex : IKeywordIndex
             ? spellings.MaxBy(s => s.Value).Key
             : term;
 
-    private sealed record IndexedChunk(DocumentChunk Chunk, Dictionary<string, int> TermFrequencies, int Length);
+    private sealed record IndexedChunk(DocumentChunk Chunk, Dictionary<string, int> TermFrequencies, int Length, FrozenSet<string> Terms);
 }

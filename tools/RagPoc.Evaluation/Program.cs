@@ -7,12 +7,16 @@ using RagPoc.Core.Retrieval;
 using RagPoc.Evaluation;
 using RagPoc.Infrastructure;
 
-// Usage: dotnet run -c Release --project tools/RagPoc.Evaluation -- [--retrieval-only] [--label <name>] [--Section:Key=value ...]
+// Usage: dotnet run -c Release --project tools/RagPoc.Evaluation -- [--retrieval-only] [--label <name>] [--out <folder>] [--Section:Key=value ...]
 //   --retrieval-only   score retrieval only; the chat model is not called (fast)
-//   --label <name>     name for the result files in docs/evaluation
+//   --label <name>     name for the result files
+//   --out <folder>     where to write the result files (default: docs/evaluation in the repository)
 //   --AI:...=value     any configuration override, e.g. --AI:Ollama:UseTaskPrefixes=false
 var generate = !args.Contains("--retrieval-only");
 var label = ArgumentAfter(args, "--label");
+var outputDirectory = ArgumentAfter(args, "--out") is { } custom
+    ? Path.GetFullPath(custom)
+    : Path.Combine(EvaluationRunner.FindRepositoryRoot(), "docs", "evaluation");
 var overrides = args
     .Where(a => a.StartsWith("--", StringComparison.Ordinal) && a.Contains('=', StringComparison.Ordinal))
     .Select(a => a[2..].Split('=', 2))
@@ -48,7 +52,7 @@ foreach (var evaluationCase in cases)
     Console.WriteLine(result.Passed ? "pass" : "FAIL: " + string.Join("; ", result.Failures));
 }
 
-var path = await EvaluationReport.WriteAsync(Path.Combine(EvaluationRunner.FindRepositoryRoot(), "docs", "evaluation"), settings, results);
+var path = await EvaluationReport.WriteAsync(outputDirectory, settings, results);
 Console.WriteLine();
 Console.WriteLine(EvaluationReport.Summary(results, settings));
 Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Results written to {path}"));

@@ -106,7 +106,7 @@ public sealed class HybridSearchService(
         }
 
         // 3. Merge both candidate lists, apply the query operators, and score every survivor.
-        var matcher = QueryMatcher.Create(query);
+        var matcher = QueryMatcher.Create(query, keywordIndex.GetTerms);
         var candidates = new Dictionary<Guid, Candidate>();
         foreach (var hit in keywordHits)
         {
@@ -159,11 +159,12 @@ public sealed class HybridSearchService(
         var inScope = request.DocumentIds is { Count: > 0 } ids ? ranked.Where(c => ids.Contains(c.Chunk.DocumentId)).ToList() : ranked;
         var matches = ApplyCutoff(inScope, settings.RelativeCutoff);
 
+        // Highlights only for the passages returned: finding them means tokenising the whole text, too costly for every candidate.
         var hits = matches
             .Take(topK)
             .Select((c, index) => new SearchHit(
                 c.Chunk, index + 1, c.Relevance, c.KeywordScore, c.KeywordRank, c.SemanticScore, c.SemanticRank,
-                c.MatchedTerms, c.ExactPhrase, c.Highlights))
+                c.MatchedTerms, c.ExactPhrase, matcher.Highlight(c.Chunk.Text)))
             .ToList();
 
         return new RunResult(hits, facets, matches.Count, queryVector);
@@ -252,45 +253,60 @@ public sealed class HybridSearchService(
         }
     }
 
-    /// <summary>Applies the query operators to a candidate and records which words and phrases it matched.</summary>
+    /// <summary>
+    /// Applies the query operators to a candidate and records which words and phrases it matched. A chunk's words come
+    /// from the keyword index, where they were stored at indexing time, so a query does not tokenise every candidate again.
+    /// </summary>
     private sealed class QueryMatcher
     {
         private readonly SearchQuery _query;
+        private readonly Func<Guid, IReadOnlySet<string>?> _indexedTerms;
         private readonly HashSet<string> _terms;
-        private readonly List<Regex> _requiredPhrases;
+        private readonly List<(Regex Pattern, IReadOnlyList<string> Terms)> _requiredPhrases;
         private readonly Regex? _wholeQueryPhrase;
+        private readonly List<Regex> _highlightPhrases;
 
-        private QueryMatcher(SearchQuery query)
+        private QueryMatcher(SearchQuery query, Func<Guid, IReadOnlySet<string>?> indexedTerms)
         {
             _query = query;
+            _indexedTerms = indexedTerms;
             _terms = query.Terms.ToHashSet(StringComparer.Ordinal);
-            _requiredPhrases = query.Phrases.Select(TextHighlighter.BuildPhrasePattern).ToList();
+            _requiredPhrases = query.Phrases.Select(p => (TextHighlighter.BuildPhrasePattern(p), TextTokenizer.Tokenize(p))).ToList();
 
             // Without quotes, a passage that contains the whole query word for word still deserves a boost.
             _wholeQueryPhrase = query.Phrases.Count == 0 && query.Terms.Count >= 2 ? TextHighlighter.BuildPhrasePattern(query.Text) : null;
+            _highlightPhrases = _requiredPhrases.Select(p => p.Pattern).ToList();
+            if (_wholeQueryPhrase is not null)
+            {
+                _highlightPhrases.Add(_wholeQueryPhrase);
+            }
         }
 
         public bool HasPhrase => _requiredPhrases.Count > 0 || _wholeQueryPhrase is not null;
 
-        public static QueryMatcher Create(SearchQuery query) => new(query);
+        public static QueryMatcher Create(SearchQuery query, Func<Guid, IReadOnlySet<string>?> indexedTerms) => new(query, indexedTerms);
 
         public bool Accepts(Candidate candidate)
         {
             var text = candidate.Chunk.Text;
-            var chunkTerms = TextTokenizer.Tokenize(text).ToHashSet(StringComparer.Ordinal);
+            var chunkTerms = _indexedTerms(candidate.Chunk.Id) ?? TextTokenizer.Tokenize(text).ToHashSet(StringComparer.Ordinal);
 
-            if (_query.ExcludedTerms.Any(chunkTerms.Contains) || !_requiredPhrases.All(p => p.IsMatch(text)))
+            // A phrase pattern only matches whole words, so a phrase can only occur where all of its terms do: the
+            // (cheap) term check runs first, and the regex only where it can succeed.
+            if (_query.ExcludedTerms.Any(chunkTerms.Contains)
+                || !_requiredPhrases.All(p => p.Terms.All(chunkTerms.Contains) && p.Pattern.IsMatch(text)))
             {
                 return false;
             }
 
             candidate.MatchedTerms = _query.Terms.Where(chunkTerms.Contains).ToList();
-            candidate.ExactPhrase = _requiredPhrases.Count > 0 || (_wholeQueryPhrase?.IsMatch(text) ?? false);
-
-            var phrases = _wholeQueryPhrase is null ? _requiredPhrases : [.. _requiredPhrases, _wholeQueryPhrase];
-            candidate.Highlights = TextHighlighter.FindMatches(text, _terms, phrases);
+            candidate.ExactPhrase = _requiredPhrases.Count > 0
+                || (_wholeQueryPhrase is not null && candidate.MatchedTerms.Count == _query.Terms.Count && _wholeQueryPhrase.IsMatch(text));
             return true;
         }
+
+        /// <summary>Where the query's words and phrases occur in a passage, for highlighting.</summary>
+        public IReadOnlyList<TextRange> Highlight(string text) => TextHighlighter.FindMatches(text, _terms, _highlightPhrases);
     }
 
     private sealed class Candidate(DocumentChunk chunk)
@@ -303,7 +319,6 @@ public sealed class HybridSearchService(
         public int? SemanticRank { get; set; }
         public List<string> MatchedTerms { get; set; } = [];
         public bool ExactPhrase { get; set; }
-        public IReadOnlyList<TextRange> Highlights { get; set; } = [];
         public float Relevance { get; set; }
     }
 }

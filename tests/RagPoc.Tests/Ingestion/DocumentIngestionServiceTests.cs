@@ -1,4 +1,5 @@
 using RagPoc.Core.Chunking;
+using RagPoc.Core.Ingestion;
 using RagPoc.Core.Models;
 using RagPoc.Core.Options;
 using RagPoc.Core.Retrieval;
@@ -24,6 +25,58 @@ public class DocumentIngestionServiceTests
         """;
 
     private static IngestionRequest Leave(string title = "Leave Policy") => new(title, LeavePolicy, "test", SmallChunks);
+
+    /// <summary>Review finding RPOC-003: the library had no size limit. A document that would exceed it is refused before embedding.</summary>
+    [Fact]
+    public async Task A_document_that_would_exceed_the_passage_limit_is_refused_before_it_is_embedded()
+    {
+        var embeddings = new FakeEmbeddingGenerator();
+        var rag = new TestRag(embeddings, library: new LibraryLimitOptions { MaxChunks = 3 });
+
+        var error = await Assert.ThrowsAsync<KnowledgeBaseFullException>(() => rag.Ingestion.IngestAsync(Leave()));
+
+        Assert.Contains("Rag:Limits:MaxChunks", error.Message, StringComparison.Ordinal);
+        Assert.Empty(embeddings.Inputs);
+        Assert.Empty(rag.Documents.GetAll());
+        Assert.Equal(0, rag.Vectors.Count);
+        Assert.Equal(0, rag.Keywords.Count);
+    }
+
+    [Fact]
+    public async Task The_document_limit_does_not_count_the_version_being_replaced()
+    {
+        var rag = new TestRag(library: new LibraryLimitOptions { MaxDocuments = 1 });
+        var first = await rag.Ingestion.IngestAsync(Leave("First"));
+
+        var error = await Assert.ThrowsAsync<KnowledgeBaseFullException>(() => rag.Ingestion.IngestAsync(Leave("Second")));
+        var replacement = await rag.Ingestion.IngestAsync(Leave("First, version 2") with { Replaces = [first.Document.Id] });
+
+        Assert.Contains("Rag:Limits:MaxDocuments", error.Message, StringComparison.Ordinal);
+        Assert.Equal(["First", "First, version 2"], rag.Documents.GetAll().Select(d => d.Title)); // the caller then deletes the old one
+        Assert.NotEqual(first.Document.Id, replacement.Document.Id);
+    }
+
+    [Fact]
+    public async Task Concurrent_ingestions_cannot_overfill_the_library()
+    {
+        var rag = new TestRag(library: new LibraryLimitOptions { MaxDocuments = 3 });
+
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 10).Select(async i =>
+        {
+            try
+            {
+                await Task.Run(() => rag.Ingestion.IngestAsync(Leave($"Copy {i}")));
+                return true;
+            }
+            catch (KnowledgeBaseFullException)
+            {
+                return false;
+            }
+        }));
+
+        Assert.Equal(3, attempts.Count(added => added));
+        Assert.Equal(3, rag.Documents.GetAll().Count);
+    }
 
     [Fact]
     public async Task A_provider_that_returns_too_few_vectors_fails_the_ingestion_and_nothing_is_stored()

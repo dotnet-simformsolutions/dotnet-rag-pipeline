@@ -15,12 +15,20 @@ namespace RagPoc.Web.Services;
 /// is sanitized. Only http, https and mailto links survive, and images are dropped, because the browser would load
 /// them automatically and they could carry data to another server.
 /// For an answer (when <see cref="AnswerSources"/> are given), two more rules apply: only citation numbers of passages
-/// the model was actually given become badges, and links survive only to hosts that the passages themselves mention.
+/// the model was actually given become badges, and links stay clickable only to hosts the <see cref="AnswerLinkPolicy"/>
+/// allows (configuration, never the passages: an injected document would vouch for its own link). Other links are shown
+/// as text with their address.
 /// </summary>
-public sealed partial class MarkdownRenderer
+public sealed partial class MarkdownRenderer(AnswerLinkPolicy linkPolicy)
 {
     public const string InvalidCitationTitle = "No passage has this number: the model was not given such a source.";
-    public const string RemovedLinkTitle = "Link removed: its address does not appear in the sources.";
+    public const string RemovedLinkTitle = "Not a link: AI answers only link to approved sites. Check this address before you visit it.";
+
+    /// <summary>A renderer whose answers link nowhere (every link in an answer is shown as text).</summary>
+    public MarkdownRenderer()
+        : this(AnswerLinkPolicy.None)
+    {
+    }
 
     private static readonly string[] BlockedTags = ["img", "picture", "source", "video", "audio", "track", "iframe", "object", "embed"];
 
@@ -88,17 +96,19 @@ public sealed partial class MarkdownRenderer
         return sanitizer;
     }
 
-    private static void Decorate(IHtmlDocument document, IHtmlElement body, AnswerSources? sources)
+    private void Decorate(IHtmlDocument document, IHtmlElement body, AnswerSources? sources)
     {
         foreach (var link in body.QuerySelectorAll("a[href]").ToList())
         {
-            if (sources is not null && !sources.AllowsLink(link.GetAttribute("href")))
+            var href = link.GetAttribute("href");
+            if (sources is not null && !linkPolicy.IsAllowed(href))
             {
-                // An injected document can ask the model to add a link; the passages never mentioned this address.
+                // An injected document can ask the model for a link; only configured hosts stay clickable. The address
+                // is shown, so a misleading link text ("log in again") can't hide where it would go.
                 var text = document.CreateElement("span");
                 text.ClassName = "link-removed";
                 text.SetAttribute("title", RemovedLinkTitle);
-                text.TextContent = link.TextContent;
+                text.TextContent = DescribeRemovedLink(link.TextContent, href);
                 link.Parent?.ReplaceChild(text, link);
                 continue;
             }
@@ -116,6 +126,19 @@ public sealed partial class MarkdownRenderer
         {
             ReplaceCitations(document, text, sources);
         }
+    }
+
+    /// <summary>"log in again (https://…)", or just the address when the link text already is the address.</summary>
+    public static string DescribeRemovedLink(string linkText, string? href)
+    {
+        var text = linkText.Trim();
+        if (string.IsNullOrWhiteSpace(href))
+        {
+            return text;
+        }
+
+        var address = href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ? href[7..] : href;
+        return text.Length == 0 || text == href || text == address ? address : $"{text} ({address})";
     }
 
     private static void ReplaceCitations(IDocument document, IText text, AnswerSources? sources)

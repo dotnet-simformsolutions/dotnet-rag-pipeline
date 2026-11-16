@@ -15,6 +15,12 @@ public sealed record RagPrompt(string SystemPrompt, string UserPrompt, IReadOnly
     /// <summary>Retrieved passages that were left out because they did not fit in <see cref="MaxPromptTokens"/>.</summary>
     public IReadOnlyList<RetrievedChunk> DroppedChunks { get; init; } = [];
 
+    /// <summary>
+    /// The passage that was cut to fit <see cref="MaxPromptTokens"/>, or null. Only the first (best) passage is ever
+    /// shortened, when even it alone is too long for the budget.
+    /// </summary>
+    public RetrievedChunk? ShortenedChunk { get; init; }
+
     /// <summary>The token budget the prompt was built for (0 = no limit).</summary>
     public int MaxPromptTokens { get; init; }
 

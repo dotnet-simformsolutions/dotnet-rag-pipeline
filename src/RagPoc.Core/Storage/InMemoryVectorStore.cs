@@ -67,13 +67,28 @@ public sealed class InMemoryVectorStore : IVectorStore
             ? _chunks.Values.Where(chunk => documentIds.Contains(chunk.DocumentId))
             : _chunks.Values;
 
-        IReadOnlyList<VectorSearchHit> hits = candidates
-            .Select(chunk => new VectorSearchHit(chunk, VectorMath.CosineSimilarity(queryEmbedding.Span, chunk.Embedding.Span)))
-            .OrderByDescending(hit => hit.Score)
-            .Take(topK)
-            .ToList();
+        // Keeps only the best K while scanning (a min-heap of size K) instead of sorting every chunk.
+        var best = new PriorityQueue<VectorSearchHit, float>(Math.Min(topK, _chunks.Count) + 1);
+        foreach (var chunk in candidates)
+        {
+            var score = VectorMath.CosineSimilarity(queryEmbedding.Span, chunk.Embedding.Span);
+            if (best.Count < topK)
+            {
+                best.Enqueue(new VectorSearchHit(chunk, score), score);
+            }
+            else if (best.TryPeek(out _, out var lowest) && score > lowest)
+            {
+                best.DequeueEnqueue(new VectorSearchHit(chunk, score), score);
+            }
+        }
 
-        return Task.FromResult(hits);
+        var hits = new VectorSearchHit[best.Count];
+        for (var i = hits.Length - 1; i >= 0; i--)
+        {
+            hits[i] = best.Dequeue();
+        }
+
+        return Task.FromResult<IReadOnlyList<VectorSearchHit>>(hits);
     }
 
     public Task<IReadOnlyList<DocumentChunk>> GetByDocumentAsync(Guid documentId, CancellationToken cancellationToken = default)

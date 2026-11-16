@@ -96,6 +96,12 @@
                 </li>
             }
         </ol>
+        @if (preparation.Prompt.ShortenedChunk is not null)
+        {
+            <p class="small muted mt-1 mb-0">
+                Passage 1 was shortened to fit the model's context window, so the model saw only its beginning.
+            </p>
+        }
         @if (preparation.Prompt.DroppedChunks.Count > 0)
         {
             <p class="small muted mt-1 mb-0">
@@ -103,6 +109,13 @@
                 left out to keep the prompt within the model's context window.
             </p>
         }
+    }
+    else if (Turn.Status == TurnStatus.Done && Turn.Error is null && Turn.Preparation is { NothingFit: true } tooLong)
+    {
+        <p class="small muted mt-1 mb-0">
+            @tooLong.Prompt.DroppedChunks.Count matching @(tooLong.Prompt.DroppedChunks.Count == 1 ? "passage was" : "passages were") found,
+            but none fits in the model's context window, so the model was not asked.
+        </p>
     }
     else if (Turn.Status == TurnStatus.Done && Turn.Error is null)
     {

@@ -11,6 +11,7 @@ using RagPoc.Core.Options;
 using RagPoc.Infrastructure.Configuration;
 using RagPoc.Infrastructure.DependencyInjection;
 using RagPoc.Infrastructure.Embeddings;
+using RagPoc.Web.Services;
 
 namespace RagPoc.Tests.Infrastructure;
 
@@ -161,6 +162,79 @@ public class AiProviderConfigurationTests
 
         Assert.Equal(expectedMinScore, provider.GetRequiredService<IOptions<RetrievalOptions>>().Value.MinScore);
         Assert.Equal(expectedMinSemanticScore, provider.GetRequiredService<IOptions<SearchOptions>>().Value.MinSemanticScore);
+    }
+
+    /// <summary>
+    /// Review finding RPOC-002: a context window no larger than the answer left a prompt budget of zero or less, which
+    /// meant "no limit", so Ollama silently cut the prompt. Such settings now stop the app at startup.
+    /// </summary>
+    [Theory]
+    [InlineData("1024", "2048")]
+    [InlineData("1024", "1024")]
+    public void An_Ollama_context_window_no_larger_than_the_answer_stops_the_app_at_startup(string contextWindow, string maxOutputTokens)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AI:ChatProvider"] = "Ollama",
+            ["AI:Ollama:ContextWindow"] = contextWindow,
+            ["AI:Ollama:MaxOutputTokens"] = maxOutputTokens,
+        }).Build();
+
+        var error = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddRagCore().AddRagAiProviders(configuration));
+
+        Assert.Contains("AI:Ollama:ContextWindow", error.Message, StringComparison.Ordinal);
+        Assert.Contains("AI:Ollama:MaxOutputTokens", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Review finding RPOC-002: a positive budget that can't hold the instructions, the longest allowed question and a
+    /// passage would turn every answer into "not found". The web app checks it at startup (ValidateOnStart); here the
+    /// same validation runs on first use.
+    /// </summary>
+    [Fact]
+    public void A_prompt_budget_too_small_for_a_question_and_a_passage_fails_validation()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AI:ChatProvider"] = "Ollama",
+            ["AI:Ollama:ContextWindow"] = "1300", // 75% of (1300 − 1024) = 207 tokens
+            ["AI:Ollama:MaxOutputTokens"] = "1024",
+        }).Build();
+        using var provider = new ServiceCollection().AddLogging().AddRagServices(configuration).BuildServiceProvider();
+
+        var error = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<PromptOptions>>().Value);
+
+        Assert.Contains("Rag:Limits:MaxQuestionLength", error.Message, StringComparison.Ordinal);
+        Assert.Contains("207", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("8192", 5376)]
+    [InlineData("2048", 768)]
+    public void Usual_Ollama_context_windows_pass_the_budget_check(string contextWindow, int expectedBudget)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AI:ChatProvider"] = "Ollama",
+            ["AI:Ollama:ContextWindow"] = contextWindow,
+            ["AI:Ollama:MaxOutputTokens"] = "1024",
+        }).Build();
+        using var provider = new ServiceCollection().AddLogging().AddRagServices(configuration).BuildServiceProvider();
+
+        Assert.Equal(expectedBudget, provider.GetRequiredService<IOptions<PromptOptions>>().Value.MaxPromptTokens);
+    }
+
+    [Fact]
+    public void Retry_delays_grow_exponentially_with_jitter()
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var full = 500 * Math.Pow(2, attempt);
+            var delays = Enumerable.Range(0, 50).Select(_ => RetryingEmbeddingGenerator.Backoff(TimeSpan.FromMilliseconds(500), attempt).TotalMilliseconds).ToList();
+
+            Assert.All(delays, delay => Assert.InRange(delay, full / 2, full));
+            Assert.True(delays.Distinct().Count() > 1, "The delays should vary (jitter).");
+        }
     }
 
     [Fact]

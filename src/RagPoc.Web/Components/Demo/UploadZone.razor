@@ -174,10 +174,10 @@
             item.Status = UploadStatus.Done;
             await OnUploaded.InvokeAsync(item.Outcome);
         }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidDataException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidDataException or KnowledgeBaseFullException)
         {
-            // Expected per-file problems (damaged, scanned, empty, too large). The document readers word these
-            // messages for users, so show them next to the file and continue.
+            // Expected per-file problems (damaged, scanned, empty, too large, library full). The document readers and the
+            // ingestion service word these messages for users, so show them next to the file and continue.
             Fail(item, ex.Message);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

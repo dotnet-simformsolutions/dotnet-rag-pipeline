@@ -64,6 +64,8 @@ public static partial class ConfigurationSecrets
         }
     }
 
-    [GeneratedRegex(@"(api[_-]?key|secret|password|pwd|token|connection[_-]?strings?)$", RegexOptions.IgnoreCase)]
+    // Whole-segment "Key" plus the common key names (ApiKey, AccessKey, PrivateKey, AccountKey, SasKey); not every name
+    // ending in "key" (PartitionKey, SortKey are ordinary settings).
+    [GeneratedRegex(@"(^key$|(api|access|private|account|sas|signing|encryption)[_-]?key|secret|password|passphrase|pwd|token|credentials?|connection[_-]?strings?)$", RegexOptions.IgnoreCase)]
     private static partial Regex SecretName();
 }

@@ -54,6 +54,9 @@ dotnet run -c Release --project tools/RagPoc.Evaluation -- --retrieval-only
 
 # Any setting can be overridden for a run, e.g. without the nomic task prefixes:
 dotnet run -c Release --project tools/RagPoc.Evaluation -- --retrieval-only --label no-prefix --AI:Ollama:UseTaskPrefixes=false
+
+# Results go to this folder by default; --out writes them elsewhere (e.g. a trial run you don't want to commit):
+dotnet run -c Release --project tools/RagPoc.Evaluation -- --out ../eval-runs
 ```
 
 The tool builds the app's services from `src/RagPoc.Web/appsettings.json` with the same registration as the web app

@@ -27,7 +27,8 @@ internal sealed class TestRag
         IChatClient? chat = null,
         SearchOptions? search = null,
         PromptOptions? prompt = null,
-        IEmbeddingInputFormatter? inputFormatter = null)
+        IEmbeddingInputFormatter? inputFormatter = null,
+        LibraryLimitOptions? library = null)
     {
         Embeddings = embeddings ?? new LocalHashingEmbeddingGenerator();
         Chat = chat ?? new OfflineExtractiveChatClient();
@@ -35,7 +36,7 @@ internal sealed class TestRag
 
         Ingestion = new DocumentIngestionService(
             new TextChunkerFactory([new FixedSizeChunker(), new SentenceChunker()]), Embeddings, formatter,
-            Vectors, Keywords, Documents, NullLogger<DocumentIngestionService>.Instance);
+            Vectors, Keywords, Documents, NullLogger<DocumentIngestionService>.Instance, Opts.Create(library ?? new LibraryLimitOptions()));
         Search = new HybridSearchService(Embeddings, formatter, Vectors, Keywords, Opts.Create(search ?? new SearchOptions()));
         Pipeline = new RagPipeline(Embeddings, formatter, Vectors, new RagPromptBuilder(Opts.Create(prompt ?? new PromptOptions())), Chat);
         Answers = new AnswerService(Search, Pipeline, Opts.Create(new UsageLimitOptions()));

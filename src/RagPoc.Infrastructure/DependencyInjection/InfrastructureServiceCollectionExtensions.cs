@@ -39,6 +39,7 @@ public static class InfrastructureServiceCollectionExtensions
 
         var section = configuration.GetSection(AiOptions.SectionName);
         var options = section.Get<AiOptions>() ?? new AiOptions();
+        Validate(options);
         services.Configure<AiOptions>(section);
 
         var embeddings = services.AddEmbeddingGenerator(_ => CreateEmbeddingGenerator(options));
@@ -83,6 +84,67 @@ public static class InfrastructureServiceCollectionExtensions
     {
         services.AddSingleton<IDocumentTextExtractor, DocumentTextExtractor>();
         return services;
+    }
+
+    /// <summary>
+    /// Fails at startup on settings that can't work, instead of misbehaving later. In particular, the Ollama answer is
+    /// generated inside the context window: a window no larger than the answer would leave a prompt budget of zero or
+    /// less, and a budget of zero means "no limit", so Ollama would silently cut the prompt.
+    /// </summary>
+    internal static void Validate(AiOptions options)
+    {
+        var errors = new List<string>();
+        if (options.EmbeddingProvider == EmbeddingProvider.Local && options.Local.Dimensions < 1)
+        {
+            errors.Add($"AI:Local:Dimensions must be positive (is {options.Local.Dimensions}).");
+        }
+
+        if (options.EmbeddingProvider == EmbeddingProvider.Ollama || options.ChatProvider == ChatProvider.Ollama)
+        {
+            if (options.Ollama.RequestTimeout <= TimeSpan.Zero)
+            {
+                errors.Add($"AI:Ollama:RequestTimeout must be positive (is {options.Ollama.RequestTimeout}).");
+            }
+
+            if (options.Ollama.EmbeddingRetries < 0)
+            {
+                errors.Add($"AI:Ollama:EmbeddingRetries must be zero or more (is {options.Ollama.EmbeddingRetries}).");
+            }
+        }
+
+        if (options.ChatProvider == ChatProvider.Ollama)
+        {
+            if (options.Ollama.MaxOutputTokens < 1)
+            {
+                errors.Add($"AI:Ollama:MaxOutputTokens must be positive (is {options.Ollama.MaxOutputTokens}).");
+            }
+
+            if (options.Ollama.ContextWindow <= options.Ollama.MaxOutputTokens)
+            {
+                errors.Add(
+                    $"AI:Ollama:ContextWindow ({options.Ollama.ContextWindow}) must be larger than AI:Ollama:MaxOutputTokens " +
+                    $"({options.Ollama.MaxOutputTokens}): the answer is generated inside the context window, and the prompt gets " +
+                    $"{PromptBudgetShare * 100:0}% of what is left.");
+            }
+        }
+
+        if (options.ChatProvider == ChatProvider.Anthropic)
+        {
+            if (options.Anthropic.MaxOutputTokens < 1)
+            {
+                errors.Add($"AI:Anthropic:MaxOutputTokens must be positive (is {options.Anthropic.MaxOutputTokens}).");
+            }
+
+            if (options.Anthropic.MaxPromptTokens < 1)
+            {
+                errors.Add($"AI:Anthropic:MaxPromptTokens must be positive (is {options.Anthropic.MaxPromptTokens}).");
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            throw new InvalidOperationException("Invalid AI configuration: " + string.Join(" ", errors));
+        }
     }
 
     /// <summary>

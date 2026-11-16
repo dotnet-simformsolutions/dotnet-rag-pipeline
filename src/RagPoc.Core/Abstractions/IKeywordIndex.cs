@@ -29,6 +29,12 @@ public interface IKeywordIndex
     /// </summary>
     TermSuggestion? SuggestCorrection(string term);
 
+    /// <summary>
+    /// The distinct terms of an indexed chunk (as <see cref="Text.TextTokenizer"/> produces them), or null if the chunk is
+    /// not indexed. Lets search check which query words a passage contains without tokenising its text again.
+    /// </summary>
+    IReadOnlySet<string>? GetTerms(Guid chunkId);
+
     Task DeleteByDocumentAsync(Guid documentId, CancellationToken cancellationToken = default);
 
     Task ClearAsync(CancellationToken cancellationToken = default);

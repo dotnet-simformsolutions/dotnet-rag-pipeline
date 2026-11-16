@@ -12,6 +12,21 @@ public class InMemoryKeywordIndexTests
     private static DocumentChunk Chunk(Guid documentId, int index, string text) =>
         new(Guid.NewGuid(), documentId, documentId == LeaveDoc ? "Leave" : "Security", index, text, 0, text.Length, new float[4]);
 
+    /// <summary>Review finding RPOC-003: search reads a chunk's terms from the index instead of tokenising it on every query.</summary>
+    [Fact]
+    public async Task The_terms_of_an_indexed_chunk_are_available_until_it_is_deleted()
+    {
+        var index = new InMemoryKeywordIndex();
+        var chunk = Chunk(LeaveDoc, 0, "Every employee receives 24 days of paid annual leave per year.");
+        await index.UpsertAsync([chunk]);
+
+        Assert.Equal(TextTokenizer.Tokenize(chunk.Text).ToHashSet(StringComparer.Ordinal), index.GetTerms(chunk.Id));
+        Assert.Null(index.GetTerms(Guid.NewGuid()));
+
+        await index.DeleteByDocumentAsync(LeaveDoc);
+        Assert.Null(index.GetTerms(chunk.Id));
+    }
+
     private static async Task<InMemoryKeywordIndex> CreateIndexAsync()
     {
         var index = new InMemoryKeywordIndex();

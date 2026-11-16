@@ -11,6 +11,32 @@ public class InMemoryVectorStoreTests
     private static DocumentChunk Chunk(Guid documentId, int index, params float[] vector) =>
         new(Guid.NewGuid(), documentId, $"Doc {documentId}", index, $"chunk {index}", 0, 7, vector);
 
+    /// <summary>Review finding RPOC-003: the bounded top-K selection returns exactly what a full sort would.</summary>
+    [Fact]
+    public async Task The_top_k_selection_matches_a_full_sort()
+    {
+        var random = new Random(7);
+        var chunks = Enumerable.Range(0, 500)
+            .Select(i => Chunk(i % 2 == 0 ? DocA : DocB, i, Enumerable.Range(0, 16).Select(_ => (float)random.NextDouble() - 0.5f).ToArray()))
+            .ToList();
+        var store = new InMemoryVectorStore();
+        await store.UpsertAsync(chunks);
+        var query = Enumerable.Range(0, 16).Select(_ => (float)random.NextDouble() - 0.5f).ToArray();
+
+        var hits = await store.SearchAsync(query, topK: 25);
+        var expected = chunks
+            .Select(c => RagPoc.Core.Retrieval.VectorMath.CosineSimilarity(query, c.Embedding.Span))
+            .OrderByDescending(score => score)
+            .Take(25);
+
+        Assert.Equal(expected, hits.Select(h => h.Score));
+
+        // A huge top-K is safe (the heap is sized by the store, not by the request), and the document scope applies.
+        var scoped = await store.SearchAsync(query, topK: int.MaxValue, documentIds: new HashSet<Guid> { DocA });
+        Assert.Equal(250, scoped.Count);
+        Assert.All(scoped, hit => Assert.Equal(DocA, hit.Chunk.DocumentId));
+    }
+
     [Fact]
     public async Task Search_returns_the_top_k_most_similar_chunks_in_order()
     {

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using RagPoc.Core.DependencyInjection;
 using RagPoc.Core.Options;
 using RagPoc.Infrastructure.DependencyInjection;
@@ -27,6 +28,15 @@ public static class RagServiceCollectionExtensions
         services.Configure<RetrievalOptions>(configuration.GetSection(RetrievalOptions.SectionName));
         services.Configure<SearchOptions>(configuration.GetSection(SearchOptions.SectionName));
         services.Configure<UsageLimitOptions>(configuration.GetSection(UsageLimitOptions.SectionName));
+        services.Configure<LibraryLimitOptions>(configuration.GetSection(LibraryLimitOptions.SectionName));
+
+        // The prompt budget must hold the instructions, the longest allowed question and a passage; checked at startup.
+        services.AddSingleton<IValidateOptions<PromptOptions>, PromptBudgetValidator>();
+        services.AddOptions<PromptOptions>().ValidateOnStart();
+
+        // Links in AI answers stay clickable only for configured hosts, never for hosts a (possibly injected) document names.
+        services.Configure<AnswerLinkOptions>(configuration.GetSection(AnswerLinkOptions.SectionName));
+        services.AddSingleton(provider => new AnswerLinkPolicy(provider.GetRequiredService<IOptions<AnswerLinkOptions>>().Value.AllowedLinkHosts));
 
         services.AddSingleton<MarkdownRenderer>();
         services.AddSingleton<SampleDocumentLoader>();

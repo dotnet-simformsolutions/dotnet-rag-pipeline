@@ -355,9 +355,11 @@ else if (response is not null)
             return;
         }
 
+        SearchResponse? result = null;
+        string? failure = null;
         try
         {
-            response = await SearchService.SearchAsync(new SearchRequest(Q!)
+            result = await SearchService.SearchAsync(new SearchRequest(Q!)
             {
                 Mode = mode,
                 TopK = topK,
@@ -368,9 +370,18 @@ else if (response is not null)
         catch (Exception ex)
         {
             // UI boundary: e.g. the embedding provider is down, or its vectors don't match the index.
-            error = UiErrors.Embedding(Logger, ex, "Search", Providers);
-            response = null;
+            failure = UiErrors.Embedding(Logger, ex, "Search", Providers);
         }
+
+        // Search as you type: a newer search may have started while this one waited for the embedding provider, and
+        // may even have finished first. Only the latest search may show its results.
+        if (key != lastSearchKey)
+        {
+            return;
+        }
+
+        response = result;
+        error = failure;
 
         if (answerAfterSearch)
         {

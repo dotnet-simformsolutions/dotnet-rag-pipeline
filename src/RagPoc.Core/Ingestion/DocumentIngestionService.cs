@@ -3,9 +3,11 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using RagPoc.Core.Abstractions;
 using RagPoc.Core.Chunking;
 using RagPoc.Core.Models;
+using RagPoc.Core.Options;
 
 namespace RagPoc.Core.Ingestion;
 
@@ -20,10 +22,17 @@ public sealed partial class DocumentIngestionService(
     IVectorStore vectorStore,
     IKeywordIndex keywordIndex,
     IDocumentStore documentStore,
-    ILogger<DocumentIngestionService> logger) : IDocumentIngestionService
+    ILogger<DocumentIngestionService> logger,
+    IOptions<LibraryLimitOptions>? limits = null) : IDocumentIngestionService
 {
     /// <summary>Embedding APIs limit how many inputs one request may carry, so chunks are sent in batches.</summary>
     private const int EmbeddingBatchSize = 32;
+
+    private readonly LibraryLimitOptions _limits = limits?.Value ?? new LibraryLimitOptions();
+
+    // The final capacity check and the registration of the document happen together, so two uploads running at the same
+    // time can't both pass the check and overfill the library.
+    private readonly Lock _capacityGate = new();
 
     public async Task<IngestionResult> IngestAsync(IngestionRequest request, CancellationToken cancellationToken = default)
     {
@@ -39,6 +48,9 @@ public sealed partial class DocumentIngestionService(
         var outline = SectionOutline.Parse(content);
         var sections = textChunks.Select(chunk => outline.PathAt(chunk.StartOffset, title)).ToList();
         var chunkingDuration = stopwatch.Elapsed;
+
+        // Checked before embedding (the slow, possibly paid step), and again when the document is registered.
+        EnsureCapacity(title, textChunks.Count, request.Replaces);
 
         // Each chunk is embedded together with its headings, so a passage from the middle of a section is still found by
         // what the section is about. The stored chunk text stays as written.
@@ -66,7 +78,12 @@ public sealed partial class DocumentIngestionService(
         {
             ContentHash = contentHash,
         };
-        documentStore.Add(document);
+
+        lock (_capacityGate)
+        {
+            EnsureCapacity(title, chunks.Count, request.Replaces);
+            documentStore.Add(document);
+        }
 
         try
         {
@@ -95,6 +112,32 @@ public sealed partial class DocumentIngestionService(
         await vectorStore.ClearAsync(cancellationToken);
         await keywordIndex.ClearAsync(cancellationToken);
         documentStore.Clear();
+    }
+
+    /// <summary>
+    /// Throws <see cref="KnowledgeBaseFullException"/> when adding a document of <paramref name="newChunks"/> passages would
+    /// exceed the library limits. Documents being replaced (an earlier version of the same file) are not counted.
+    /// </summary>
+    private void EnsureCapacity(string title, int newChunks, IReadOnlyCollection<Guid> replaces)
+    {
+        _limits.Validate();
+        var kept = documentStore.GetAll().Where(d => !replaces.Contains(d.Id)).ToList();
+
+        if (kept.Count >= _limits.MaxDocuments)
+        {
+            throw new KnowledgeBaseFullException(
+                $"\"{title}\" was not added: the knowledge base already holds {kept.Count} documents, its limit " +
+                $"(Rag:Limits:MaxDocuments = {_limits.MaxDocuments}). Delete documents you no longer need, or raise the limit.");
+        }
+
+        var chunkCount = kept.Sum(d => (long)d.ChunkCount);
+        if (chunkCount + newChunks > _limits.MaxChunks)
+        {
+            throw new KnowledgeBaseFullException(
+                $"\"{title}\" was not added: it has {newChunks} passages and the knowledge base already holds {chunkCount}, " +
+                $"more than its limit of {_limits.MaxChunks} (Rag:Limits:MaxChunks). Search compares every question with every " +
+                "passage, so a larger library makes it slower. Delete documents you no longer need, index with larger chunks, or raise the limit.");
+        }
     }
 
     /// <summary>

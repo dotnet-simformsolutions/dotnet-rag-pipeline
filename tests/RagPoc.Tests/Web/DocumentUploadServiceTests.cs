@@ -47,6 +47,24 @@ public class DocumentUploadServiceTests
         return _uploads.UploadAsync(new MemoryStream(bytes), fileName);
     }
 
+    /// <summary>Review finding RPOC-003: a full library still takes a new version of a file it holds, but no new file.</summary>
+    [Fact]
+    public async Task A_full_library_accepts_a_new_version_of_a_file_but_not_another_file()
+    {
+        var rag = new TestRag(library: new LibraryLimitOptions { MaxDocuments = 1 });
+        using var uploads = new DocumentUploadService(
+            new DocumentTextExtractor(), rag.Ingestion, rag.Documents, Opts.Create(new ChunkingOptions()), Opts.Create(new UsageLimitOptions()));
+
+        await uploads.UploadAsync(new MemoryStream(Encoding.UTF8.GetBytes("Version one: 24 days of annual leave.")), "policy.md");
+        var replaced = await uploads.UploadAsync(new MemoryStream(Encoding.UTF8.GetBytes("Version two: 26 days of annual leave.")), "policy.md");
+        var error = await Assert.ThrowsAsync<KnowledgeBaseFullException>(
+            () => uploads.UploadAsync(new MemoryStream(Encoding.UTF8.GetBytes("Another document.")), "other.md"));
+
+        Assert.True(replaced.ReplacedExisting);
+        Assert.Contains("Version two", Assert.Single(rag.Documents.GetAll()).Content, StringComparison.Ordinal);
+        Assert.Contains("other", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task The_real_size_is_enforced_whatever_the_browser_reports()
     {

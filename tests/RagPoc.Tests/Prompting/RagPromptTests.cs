@@ -98,6 +98,55 @@ public class RagPromptTests
         Assert.Equal(prompt.ContextChunks.Count, RagPromptFormat.Parse(prompt.UserPrompt).Passages.Count);
     }
 
+    /// <summary>Review finding RPOC-002: only 0 means "no limit"; a negative budget comes from a misconfiguration.</summary>
+    [Fact]
+    public void A_negative_budget_is_rejected_instead_of_meaning_no_limit()
+    {
+        var builder = new RagPromptBuilder(Microsoft.Extensions.Options.Options.Create(new PromptOptions { MaxPromptTokens = -768 }));
+
+        var error = Assert.Throws<InvalidOperationException>(() => builder.Build("Anything?", [Retrieved("Handbook", 0, "Text.")]));
+
+        Assert.Contains("-768", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Review finding RPOC-002: when even the best passage is longer than the budget, the model gets its beginning
+    /// (marked as shortened) rather than no context at all, which would turn the answer into "not found".
+    /// </summary>
+    [Fact]
+    public void A_best_passage_longer_than_the_budget_is_shortened_instead_of_dropping_every_passage()
+    {
+        var words = string.Join(' ', Enumerable.Repeat("annual leave days", 300)); // about 5,400 characters
+        var passages = new[] { Retrieved("Leave Policy", 0, words), Retrieved("Leave Policy", 1, "Short second passage.") };
+        var budget = RagPromptBuilder.MinimumBudget(100) + 50;
+        var builder = new RagPromptBuilder(Microsoft.Extensions.Options.Options.Create(new PromptOptions { MaxPromptTokens = budget }));
+
+        var prompt = builder.Build("How many days of annual leave do I get?", passages);
+
+        Assert.Same(passages[0], prompt.ShortenedChunk);
+        Assert.Equal(passages[0], prompt.ContextChunks[0]);
+        Assert.InRange(prompt.EstimatedTokens, 1, budget);
+        Assert.Contains(RagPromptBuilder.ShortenedMarker, prompt.UserPrompt, StringComparison.Ordinal);
+        Assert.Equal(prompt.ContextChunks.Count, RagPromptFormat.Parse(prompt.UserPrompt).Passages.Count);
+        Assert.Equal(passages.Length, prompt.ContextChunks.Count + prompt.DroppedChunks.Count);
+    }
+
+    /// <summary>The minimum budget that startup validation enforces really holds the longest question and a passage.</summary>
+    [Fact]
+    public void The_minimum_budget_holds_the_longest_question_a_long_title_and_a_passage()
+    {
+        const int MaxQuestion = 1000;
+        var question = new string('q', MaxQuestion - 1) + "?";
+        var passage = Retrieved(new string('T', 200), 0, string.Join(' ', Enumerable.Repeat("word", 1000)));
+        var budget = RagPromptBuilder.MinimumBudget(MaxQuestion);
+        var builder = new RagPromptBuilder(Microsoft.Extensions.Options.Options.Create(new PromptOptions { MaxPromptTokens = budget }));
+
+        var prompt = builder.Build(question, [passage]);
+
+        Assert.Single(prompt.ContextChunks);
+        Assert.InRange(prompt.EstimatedTokens, 1, budget);
+    }
+
     [Fact]
     public void Without_a_budget_every_passage_is_included()
     {

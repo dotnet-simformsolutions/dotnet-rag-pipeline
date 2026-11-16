@@ -30,9 +30,21 @@ internal sealed class RetryingEmbeddingGenerator(
             }
             catch (HttpRequestException ex) when (attempt < maxRetries && IsTransient(ex))
             {
-                await Task.Delay(firstDelay * Math.Pow(2, attempt), cancellationToken);
+                await Task.Delay(Backoff(firstDelay, attempt), cancellationToken);
             }
         }
+    }
+
+    /// <summary>
+    /// Exponential backoff with jitter: between half and all of <c>firstDelay · 2^attempt</c>, so clients that failed
+    /// together (e.g. when Ollama restarts) don't all retry at the same moment.
+    /// </summary>
+    internal static TimeSpan Backoff(TimeSpan firstDelay, int attempt)
+    {
+        var full = firstDelay * Math.Pow(2, attempt);
+#pragma warning disable CA5394 // Jitter for retry timing, not security: a predictable random source is fine.
+        return full * (0.5 + (Random.Shared.NextDouble() / 2));
+#pragma warning restore CA5394
     }
 
     internal static bool IsTransient(HttpRequestException exception) =>

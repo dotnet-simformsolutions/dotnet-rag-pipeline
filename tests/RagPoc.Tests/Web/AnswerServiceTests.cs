@@ -2,6 +2,9 @@ using System.Text;
 using RagPoc.Core.Models;
 using RagPoc.Core.Options;
 using RagPoc.Core.Prompting;
+using RagPoc.Infrastructure.Configuration;
+using RagPoc.Infrastructure.DependencyInjection;
+using RagPoc.Web.Services;
 
 namespace RagPoc.Tests.Web;
 
@@ -118,6 +121,56 @@ public class AnswerServiceTests
         var texts = preparation.Prompt.ContextChunks.Select(p => p.Chunk.Text).ToList();
         Assert.True(texts.Count > 1);
         Assert.Equal(texts.Count, texts.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
+    /// Review finding RPOC-002, reproduced setting: a 2,048-token Ollama window (768-token prompt budget) and documents
+    /// indexed in 4,000-character chunks. Before the fix, the best passage didn't fit, every passage was dropped and the
+    /// user was told nothing matched. Now the best passage is shortened and the model is asked.
+    /// </summary>
+    [Fact]
+    public async Task With_a_small_context_window_a_long_best_passage_is_shortened_and_the_model_is_still_asked()
+    {
+        var budget = InfrastructureServiceCollectionExtensions.MaxPromptTokens(
+            new AiOptions { ChatProvider = ChatProvider.Ollama, Ollama = { ContextWindow = 2048, MaxOutputTokens = 1024 } });
+        var chat = new CountingChatClient();
+        var rag = new TestRag(chat: chat, prompt: new PromptOptions { MaxPromptTokens = budget });
+        await rag.LoadSamplesAsync(new ChunkingOptions { ChunkSize = 4000, ChunkOverlap = 0 });
+
+        var preparation = await rag.Answers.PrepareAsync("How many days of annual leave do I get?", documentIds: null);
+        await foreach (var _ in rag.Answers.StreamAsync(preparation))
+        {
+        }
+
+        Assert.Equal(768, budget);
+        Assert.True(preparation.CallsModel);
+        Assert.False(preparation.NothingFit);
+        Assert.NotNull(preparation.Prompt.ShortenedChunk);
+        Assert.Contains("Leave", preparation.Prompt.ContextChunks[0].Chunk.DocumentTitle, StringComparison.Ordinal);
+        Assert.InRange(preparation.Prompt.EstimatedTokens, 1, budget);
+        Assert.Equal(1, chat.Calls);
+    }
+
+    /// <summary>An unchecked budget too small for any passage: the reply says so instead of claiming nothing was found.</summary>
+    [Fact]
+    public async Task When_no_matching_passage_fits_the_reply_says_so_instead_of_not_found()
+    {
+        var chat = new CountingChatClient();
+        var rag = new TestRag(chat: chat, prompt: new PromptOptions { MaxPromptTokens = 300 });
+        await rag.LoadSamplesAsync();
+
+        var preparation = await rag.Answers.PrepareAsync("How many days of annual leave do I get?", documentIds: null);
+        var answer = new StringBuilder();
+        await foreach (var update in rag.Answers.StreamAsync(preparation))
+        {
+            answer.Append(update.Text);
+        }
+
+        Assert.True(preparation.NothingFit);
+        Assert.False(preparation.CallsModel);
+        Assert.Equal(AnswerService.PassagesTooLongAnswer, answer.ToString());
+        Assert.False(RagPromptFormat.IsNotFoundAnswer(answer.ToString()));
+        Assert.Equal(0, chat.Calls);
     }
 
     [Fact]

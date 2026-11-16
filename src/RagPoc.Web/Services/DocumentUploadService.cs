@@ -90,7 +90,8 @@ public sealed class DocumentUploadService(
 
             // Index the new version first, so the document is never missing from search while it is replaced.
             var result = await ingestion.IngestAsync(
-                new IngestionRequest(extracted.Title, extracted.Text, source, chunkingDefaults.Value with { }), cancellationToken);
+                new IngestionRequest(extracted.Title, extracted.Text, source, chunkingDefaults.Value with { }) { Replaces = previousVersions },
+                cancellationToken);
 
             foreach (var id in previousVersions)
             {

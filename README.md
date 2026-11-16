@@ -176,8 +176,11 @@ What the pipeline guarantees around the model:
 - **No passages, no model call.** When nothing relevant is found, the demo answers "I couldn't find the answer…"
   directly. (The learning portal still calls the model, so you can watch how it handles an empty context.)
 - **The prompt fits the model.** Passages are added best-first until the prompt budget is reached (75% of what the
-  context window leaves after the answer: about 5,400 tokens with Ollama's 8,192). Passages left out are reported.
-  Ollama is sent `num_ctx` explicitly, because it silently cuts prompts longer than its small default window.
+  context window leaves after the answer: about 5,400 tokens with Ollama's 8,192). Passages left out are reported. If
+  even the best passage is too long on its own, it is shortened to fit (and marked) rather than leaving the model with
+  no context. Ollama is sent `num_ctx` explicitly, because it silently cuts prompts longer than its small default window.
+  The app refuses to start if the settings can't work: a context window no larger than the answer, or a budget too
+  small for the instructions, the longest allowed question and a passage.
 - **Each passage keeps its subject.** Chunks remember the headings they sit under ("Parental Leave"); the heading is
   embedded with the chunk and shown in the prompt. Word and HTML headings count too, and Word table rows become
   `Column: value;` sentences.
@@ -195,7 +198,10 @@ This app is a **single-user demo for your own machine**. Read this section befor
 - **There is no sign-in.** Everyone who can open the app uses the same library. Any uploaded document can be searched,
   viewed, asked about and deleted by every visitor, and its passages can appear in anyone's AI answers.
 - **Nothing is stored.** Documents live in memory and are cleared when the app restarts.
-- **It only answers on this machine.** `AllowedHosts` lists `localhost` only. Don't expose the app to a network or the internet.
+- **It only answers this machine.** Requests from any other address are refused with 403 (`Rag:AllowRemoteClients`
+  is `false`), even if the app is started on a network address by mistake (`--urls`, `ASPNETCORE_URLS`, a container's
+  port mapping). `AllowedHosts` can't do this on its own: it only checks the `Host` header, which any client can set.
+  Turn `Rag:AllowRemoteClients` on only behind authentication. Don't expose the app to a network or the internet.
 
 To let several people use it, three things must be added together:
 
@@ -210,7 +216,8 @@ To let several people use it, three things must be added together:
 - **The Claude key never goes in a committed file.** Use user-secrets locally, and an environment variable or a secrets
   manager in production (see [Claude](#claude-anthropic-api)).
 - **The app checks this at startup.** It refuses to start if an `appsettings*.json` file has a value for a setting named
-  like a secret (`ApiKey`, `Password`, `Secret`, `Token`, `ConnectionStrings`), and names the setting in the error.
+  like a secret (`Key`, `ApiKey`, `AccessKey`, `PrivateKey`, `Password`, `Passphrase`, `Secret`, `Token`, `Credentials`,
+  `ConnectionStrings`), and names the setting in the error.
 - **Prompts are not logged.** At `Trace` level the AI clients log full prompts, which contain document text. The
   default level is `Information`, and the app warns at startup if `Trace` is on outside Development.
 
@@ -224,8 +231,11 @@ such text can do:
 - **Safe rendering.** Answers pass through an HTML sanitizer: only `http`, `https` and `mailto` links survive, and
   images, scripts and event handlers are removed. A link can't run script, and an answer can't make the browser load
   an image that carries data to another server.
-- **Links only to the sources.** A link in an answer stays clickable only if its host (or mail domain) appears in the
-  passages the model was given. A link an injected document asked for is shown as plain text.
+- **Links only to approved sites.** A link in an answer stays clickable only if its host (or, for e-mail, every
+  recipient's domain) is listed in `Rag:Answers:AllowedLinkHosts`, your organisation's own domains (`northwind.example`
+  in the demo). Any other link is shown as text with its address, so a link an injected document asked for can't be
+  clicked by mistake, and a misleading link text can't hide where it goes. The list comes from configuration, never from
+  the documents: an injected document always mentions the link it wants.
 - **Browser policy.** A Content-Security-Policy blocks images, scripts and connections to other sites as a last line of defence.
 
 These measures stop injected text from running code or leaking data. They can't stop a model from being misled into a
@@ -250,6 +260,7 @@ Every check runs on the server. Nothing the browser reports (file size, type) is
 | Word "zip bombs" | Rejected when a part would expand beyond 50 MB (100 MB for the whole package), or a part over 1 MB expands more than 100× |
 | Malformed HTML | Parsing gives up after 2 seconds instead of tying up the server |
 | Memory | At most 2 files are read at a time, across all users |
+| Library size | At most 500 documents and 20,000 passages in total (`Rag:Limits:MaxDocuments` / `MaxChunks`). Search compares every question with every passage in memory, so the limit keeps search-as-you-type fast. Checked before a document is embedded; a new version of a file that is already in the library is always accepted. |
 
 What is read: the text of PDFs (no OCR, so scanned PDFs are rejected), the body of Word documents (headings, paragraphs
 and tables; not headers, footers, footnotes or comments), the visible text of HTML pages, every CSV row, and Markdown
@@ -277,6 +288,10 @@ and errors are logged in full but shown to users without internal details.
 | An upload fails: *The file's content doesn't match its extension* | The file was renamed, or is damaged | Upload the original file in a supported format |
 | An upload fails: *not valid UTF-8 text* | The text file uses an old encoding (e.g. Windows-1252) | Open it in an editor and save it as UTF-8 |
 | An upload fails: *encrypted*, *active content* or *hidden after its end* | The file is password-protected, contains scripts, macros or embedded files, or carries extra data | Remove the protection, or save a clean copy (e.g. *Print to PDF*, or *Save As* `.docx` in Word) |
+| An upload fails: *the knowledge base … its limit* | The library would exceed `Rag:Limits:MaxDocuments` or `MaxChunks` | Delete documents you no longer need, or raise the limit (search gets slower with more passages) |
+| The app stops at startup: *Invalid AI configuration* or *The prompt budget … can't hold* | `AI:Ollama:ContextWindow` is not larger than `MaxOutputTokens`, or leaves too little room for a prompt | Raise `ContextWindow` (8192 is the default; 2048 is the smallest that works with the default limits) or lower `MaxOutputTokens` |
+| A link in an AI answer shows as text with its address | Its host is not in `Rag:Answers:AllowedLinkHosts` | Expected for sites outside your organisation. Add a host only if you trust every page on it |
+| Another machine gets *403* / "only accepts connections from the machine it runs on" | `Rag:AllowRemoteClients` is `false` (the default) | Expected: the app has no sign-in. Put authentication in front of it before turning the setting on |
 
 ## Demo portal (`/`)
 
@@ -345,7 +360,10 @@ providers is a configuration change. Settings in `src/RagPoc.Web/appsettings.jso
 | `Rag:Limits:AnswersPerMinute` / `SearchesPerMinute` | `10` / `120` | Per browser tab |
 | `Rag:Limits:MaxUploadBytes` / `MaxConcurrentExtractions` | `104857600` (100 MB) / `2` | Per upload / across all users |
 | `Rag:Limits:RequestsPerMinutePerIp` | `120` | Page loads and connections from one IP address |
-| `AllowedHosts` | `localhost;127.0.0.1;[::1]` | Host names the app answers to; list your real host names to deploy |
+| `Rag:Limits:MaxDocuments` / `MaxChunks` | `500` / `20000` | Library size (documents / passages); a document that would exceed it is refused before it is embedded |
+| `Rag:Answers:AllowedLinkHosts` | `[ "northwind.example" ]` | Hosts (and subdomains) that links in AI answers may point to; other links are shown as text |
+| `Rag:AllowRemoteClients` | `false` | `false`: only this machine may connect (others get 403). Set `true` only behind authentication |
+| `AllowedHosts` | `localhost;127.0.0.1;[::1]` | Host names the app answers to (a `Host` header check, not access control: see `Rag:AllowRemoteClients`) |
 
 ## Architecture
 
@@ -392,6 +410,7 @@ an injected document) through the app's own services and configuration, and writ
 ```bash
 dotnet run -c Release --project tools/RagPoc.Evaluation                      # full run (several minutes on a CPU)
 dotnet run -c Release --project tools/RagPoc.Evaluation -- --retrieval-only  # retrieval and scores only (seconds)
+dotnet run -c Release --project tools/RagPoc.Evaluation -- --out ../eval-runs # write the results somewhere else
 ```
 
 Latest run of the default configuration (`nomic-embed-text` + `qwen3.5:4b`, CPU only): recall@5 18/18, refusal

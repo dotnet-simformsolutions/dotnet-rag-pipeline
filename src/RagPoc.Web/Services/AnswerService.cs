@@ -17,8 +17,14 @@ public sealed record AnswerPreparation(SearchResponse Search, RagPrompt Prompt)
     /// <summary>What the answer may cite and link to.</summary>
     public AnswerSources Sources { get; } = AnswerSources.From(Prompt.ContextChunks);
 
-    /// <summary>False when no passage was found: the not-found answer is given without calling the model.</summary>
+    /// <summary>False when no passage is in the prompt: the answer is given without calling the model.</summary>
     public bool CallsModel => Prompt.ContextChunks.Count > 0;
+
+    /// <summary>
+    /// Passages were found, but none fits the prompt budget. The budget is checked at startup, so this only happens with
+    /// an unchecked setup; the answer then says so instead of claiming that nothing was found.
+    /// </summary>
+    public bool NothingFit => Prompt.ContextChunks.Count == 0 && Prompt.DroppedChunks.Count > 0;
 }
 
 /// <summary>
@@ -29,6 +35,11 @@ public sealed partial class AnswerService(IHybridSearchService search, IRagPipel
 {
     /// <summary>How many passages are given to the model.</summary>
     public const int PassageCount = 5;
+
+    /// <summary>The reply when passages matched but none fits in the model's context window (see <see cref="AnswerPreparation.NothingFit"/>).</summary>
+    public const string PassagesTooLongAnswer =
+        "Matching passages were found, but none fits in the model's context window, so the model was not asked. " +
+        "Index the documents with smaller chunks, or raise the model's context window.";
 
     public async Task<AnswerPreparation> PrepareAsync(string question, IReadOnlySet<Guid>? documentIds, CancellationToken cancellationToken = default)
     {
@@ -70,7 +81,8 @@ public sealed partial class AnswerService(IHybridSearchService search, IRagPipel
 
         if (!preparation.CallsModel)
         {
-            yield return new ChatResponseUpdate(ChatRole.Assistant, RagPromptFormat.NotFoundAnswer);
+            var reply = preparation.NothingFit ? PassagesTooLongAnswer : RagPromptFormat.NotFoundAnswer;
+            yield return new ChatResponseUpdate(ChatRole.Assistant, reply);
             yield break;
         }
 
