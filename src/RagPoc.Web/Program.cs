@@ -1,7 +1,4 @@
 using System.Threading.RateLimiting;
-using RagPoc.Core.DependencyInjection;
-using RagPoc.Core.Options;
-using RagPoc.Infrastructure.DependencyInjection;
 using RagPoc.Web.Components;
 using RagPoc.Web.Services;
 
@@ -16,31 +13,16 @@ ConfigurationSecrets.ThrowIfInJsonFiles(builder.Configuration);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
-// RAG defaults (overridable per request from the UI)
-builder.Services.Configure<ChunkingOptions>(builder.Configuration.GetSection(ChunkingOptions.SectionName));
-builder.Services.Configure<RetrievalOptions>(builder.Configuration.GetSection(RetrievalOptions.SectionName));
-builder.Services.Configure<SearchOptions>(builder.Configuration.GetSection(SearchOptions.SectionName));
-
-// RAG pipeline (provider-agnostic) + the AI providers selected in configuration + file readers for uploads
-builder.Services.AddRagCore();
-builder.Services.AddRagAiProviders(builder.Configuration);
-builder.Services.AddRagDocumentReaders();
-
-// Web-specific helpers
-builder.Services.AddSingleton<MarkdownRenderer>();
-builder.Services.AddSingleton<SampleDocumentLoader>();
+// RAG pipeline, AI providers, document readers, uploads and answers (shared with the evaluation tool and the tests)
+builder.Services.AddRagServices(builder.Configuration);
 builder.Services.AddHostedService<SampleDataSeeder>();
 
-// Demo portal: uploads, AI answers, and per-tab state (chat history, document viewer)
-builder.Services.AddSingleton<DocumentUploadService>();
-builder.Services.AddSingleton<AnswerService>();
+// Demo portal: per-tab state (chat history, document viewer)
 builder.Services.AddScoped<AssistantConversation>();
 builder.Services.AddScoped<DocumentViewerState>();
 
 // Cost and abuse limits: per-tab limits for searches and answers, plus a per-IP limit on page loads and connections
-var limitsSection = builder.Configuration.GetSection(UsageLimitOptions.SectionName);
-var limits = limitsSection.Get<UsageLimitOptions>() ?? new UsageLimitOptions();
-builder.Services.Configure<UsageLimitOptions>(limitsSection);
+var limits = builder.Configuration.GetSection(UsageLimitOptions.SectionName).Get<UsageLimitOptions>() ?? new UsageLimitOptions();
 builder.Services.AddScoped<UsageLimiter>();
 builder.Services.AddRateLimiter(options =>
 {

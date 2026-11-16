@@ -1,14 +1,18 @@
 using System.Text;
+using Microsoft.Extensions.Options;
 using RagPoc.Core.Abstractions;
 using RagPoc.Core.Models;
+using RagPoc.Core.Options;
 
 namespace RagPoc.Core.Prompting;
 
 /// <summary>
 /// "Augmentation" in Retrieval-Augmented Generation: wraps the retrieved chunks in clear
 /// instructions so the LLM answers from the context only and cites its sources.
+/// The prompt is kept within <see cref="PromptOptions.MaxPromptTokens"/>: a prompt longer than the model's context
+/// window is cut by some providers (Ollama) without an error, which can silently remove passages or the instructions.
 /// </summary>
-public sealed class RagPromptBuilder : IPromptBuilder
+public sealed class RagPromptBuilder(IOptions<PromptOptions> options) : IPromptBuilder
 {
     public const string SystemPrompt =
         $"""
@@ -24,33 +28,69 @@ public sealed class RagPromptBuilder : IPromptBuilder
         - Keep the answer concise and well structured. Use bullet points for lists.
         """;
 
+    private const string Introduction = "Answer the question using the context below.";
+
+    /// <summary>A builder with the default token budget (<see cref="PromptOptions.DefaultMaxPromptTokens"/>).</summary>
+    public RagPromptBuilder()
+        : this(Microsoft.Extensions.Options.Options.Create(new PromptOptions()))
+    {
+    }
+
     public RagPrompt Build(string question, IReadOnlyList<RetrievedChunk> contextChunks)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         ArgumentNullException.ThrowIfNull(contextChunks);
 
-        var user = new StringBuilder()
-            .AppendLine("Answer the question using the context below.")
-            .AppendLine()
-            .AppendLine(RagPromptFormat.ContextOpenTag);
+        var budget = options.Value.MaxPromptTokens;
 
-        if (contextChunks.Count == 0)
+        var head = new StringBuilder()
+            .AppendLine(Introduction)
+            .AppendLine()
+            .AppendLine(RagPromptFormat.ContextOpenTag)
+            .ToString();
+
+        var tail = new StringBuilder()
+            .AppendLine(RagPromptFormat.ContextCloseTag)
+            .AppendLine()
+            .Append(RagPromptFormat.QuestionLabel).Append(' ').Append(RagPromptFormat.EscapeText(question.Trim()))
+            .ToString();
+
+        // Passages go in by rank. Once one does not fit, it and all later ones are left out, so passage [n] is always the
+        // n-th best match and the numbering the user sees matches the ranking.
+        var included = new List<RetrievedChunk>();
+        var dropped = new List<RetrievedChunk>();
+        var passages = new StringBuilder();
+        foreach (var candidate in contextChunks)
         {
-            user.AppendLine(RagPromptFormat.EmptyContextNotice);
+            if (dropped.Count == 0)
+            {
+                var passage = FormatPassage(included.Count + 1, candidate.Chunk);
+                if (Fits(budget, head.Length + passages.Length + passage.Length + tail.Length))
+                {
+                    included.Add(candidate);
+                    passages.Append(passage);
+                    continue;
+                }
+            }
+
+            dropped.Add(candidate);
         }
 
-        for (var i = 0; i < contextChunks.Count; i++)
+        var context = included.Count == 0 ? RagPromptFormat.EmptyContextNotice + Environment.NewLine : passages.ToString();
+        return new RagPrompt(SystemPrompt, head + context + tail, included)
         {
-            var chunk = contextChunks[i].Chunk;
-            user.AppendLine(RagPromptFormat.FormatPassageHeader(i + 1, chunk.DocumentTitle, chunk.Index))
-                .AppendLine(RagPromptFormat.EscapeText(chunk.Text))
-                .AppendLine();
-        }
-
-        user.AppendLine(RagPromptFormat.ContextCloseTag)
-            .AppendLine()
-            .Append(RagPromptFormat.QuestionLabel).Append(' ').Append(RagPromptFormat.EscapeText(question.Trim()));
-
-        return new RagPrompt(SystemPrompt, user.ToString(), contextChunks);
+            DroppedChunks = dropped,
+            MaxPromptTokens = budget,
+        };
     }
+
+    private static bool Fits(int budget, int userPromptLength) =>
+        budget <= 0 || RagPrompt.EstimateTokens(SystemPrompt.Length) + RagPrompt.EstimateTokens(userPromptLength) <= budget;
+
+    private static string FormatPassage(int reference, DocumentChunk chunk) =>
+        new StringBuilder()
+            .AppendLine(RagPromptFormat.FormatPassageHeader(reference, chunk.DocumentTitle, chunk.Index, chunk.Section))
+            .AppendLine(RagPromptFormat.EscapeText(chunk.Text))
+            .AppendLine()
+            .ToString();
 }

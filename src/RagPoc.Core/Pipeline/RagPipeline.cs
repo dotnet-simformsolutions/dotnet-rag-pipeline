@@ -14,6 +14,7 @@ namespace RagPoc.Core.Pipeline;
 /// </summary>
 public sealed class RagPipeline(
     IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
+    IEmbeddingInputFormatter inputFormatter,
     IVectorStore vectorStore,
     IPromptBuilder promptBuilder,
     IChatClient chatClient) : IRagPipeline
@@ -29,12 +30,13 @@ public sealed class RagPipeline(
 
         // 1a. Turn the question into a vector using the SAME model that embedded the documents.
         var stopwatch = Stopwatch.StartNew();
-        var queryEmbedding = await embeddingGenerator.GenerateVectorAsync(question, cancellationToken: cancellationToken);
+        // (Some models expect a task prefix on queries; see IEmbeddingInputFormatter.)
+        var queryEmbedding = await embeddingGenerator.GenerateVectorAsync(inputFormatter.FormatQuery(question), cancellationToken: cancellationToken);
         var embeddingDuration = stopwatch.Elapsed;
 
         // 1b. Find the nearest chunks in vector space.
         stopwatch.Restart();
-        var hits = await vectorStore.SearchAsync(queryEmbedding, options.TopK, cancellationToken);
+        var hits = await vectorStore.SearchAsync(queryEmbedding, options.TopK, documentIds: null, cancellationToken);
         var searchDuration = stopwatch.Elapsed;
 
         // 1c. Drop weak matches so irrelevant text doesn't distract the LLM.

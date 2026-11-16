@@ -11,7 +11,11 @@ namespace RagPoc.Web.Services;
 public sealed record UploadedFile(string FileName, string Format, long SizeBytes, int? PageCount);
 
 /// <summary>The result of uploading one file.</summary>
-public sealed record UploadOutcome(SourceDocument Document, UploadedFile File, bool ReplacedExisting, TimeSpan Duration);
+public sealed record UploadOutcome(SourceDocument Document, UploadedFile File, bool ReplacedExisting, TimeSpan Duration)
+{
+    /// <summary>Titles of other documents with exactly the same content (not counting a replaced earlier version).</summary>
+    public IReadOnlyList<string> DuplicateOf { get; init; } = [];
+}
 
 /// <summary>
 /// Demo-portal upload flow: read the file (PDF, Word, …) → index it with the standard ingestion pipeline.
@@ -95,7 +99,9 @@ public sealed class DocumentUploadService(
 
             var file = new UploadedFile(fileName, extracted.Format, sizeBytes, extracted.PageCount);
             _files[result.Document.Id] = file;
-            return new UploadOutcome(result.Document, file, previousVersions.Count > 0, stopwatch.Elapsed);
+
+            var duplicates = result.Duplicates.Where(d => !previousVersions.Contains(d.Id)).Select(d => d.Title).ToList();
+            return new UploadOutcome(result.Document, file, previousVersions.Count > 0, stopwatch.Elapsed) { DuplicateOf = duplicates };
         }
         finally
         {

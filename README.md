@@ -27,6 +27,7 @@ in code, and a live demo with local Ollama models.
 6. [Security](#security)
 7. [Troubleshooting](#troubleshooting)
 8. [Reference: pages, configuration, architecture](#demo-portal-)
+9. [Evaluation](#evaluation)
 
 ## Prerequisites
 
@@ -86,8 +87,15 @@ Five sample documents (a fictional company, "Northwind Labs") are indexed at sta
 **5. Run the tests (optional)**
 
 ```bash
-dotnet test
+dotnet test                                   # everything
+dotnet test --filter "Category!=Ollama"       # offline tests only (a few seconds, no network)
+dotnet test --filter "Category=Ollama"        # the default configuration against your local Ollama
 ```
+
+The `Ollama` tests run the real default setup (`nomic-embed-text` + `qwen3.5:4b`): retrieval for the golden question
+set, the learning portal's threshold, a cited answer, a refusal, and a prompt filled to the token budget. They are
+reported as **skipped**, with the reason, when Ollama isn't running or a model isn't pulled. To measure answer
+quality, see [Evaluation](#evaluation).
 
 ## Other setups: fully offline or Claude
 
@@ -105,7 +113,8 @@ Useful for a first look or a machine without Ollama:
 }
 ```
 
-Also set `Rag:Search:MinSemanticScore` back to `0.15`, because hashing scores are much lower than neural ones.
+The similarity thresholds switch with the embedding provider (`AI:Local:*` vs `AI:Ollama:*`), because hashing scores
+are much lower than neural ones. Nothing else needs changing.
 
 ### Claude (Anthropic API)
 
@@ -132,7 +141,9 @@ With Claude, your question and the retrieved passages are sent to the Anthropic 
    matching words highlighted. Choose **Hybrid** (recommended), **Keyword** or **Semantic** mode.
 3. **Get an answer.** Press **Enter** (or **Search**), or click **Get an AI answer**. The model reads the top passages
    and answers with numbered citations.
-4. **Have a conversation.** Use **Ask AI** for a chat that answers only from your library. You can limit it to one document.
+4. **Ask follow-up questions.** Use **Ask AI** for a chat that answers only from your library. You can limit it to one
+   document. Each question is answered on its own (earlier questions are not used), so name the subject again in a
+   follow-up: "How much parental leave do part-time staff get?" rather than "and for part-time staff?".
 5. **Check the source.** Click a citation or **Open in document** to see the full document, scrolled to that passage.
 
 The library is kept **in memory**: restarting the app clears uploaded documents and reloads only the samples.
@@ -157,6 +168,23 @@ question ──► embed ──► retrieve top passages ──► build prompt 
 The prompt tells the model to answer **only** from the given passages and to say so when they don't contain the answer.
 With the `Offline` chat provider, only queries phrased as questions (ending in `?` or starting with *what*, *how*, …) get
 an automatic answer.
+
+What the pipeline guarantees around the model:
+
+- **Your question reaches the model as you typed it.** A word that occurs nowhere in the library is corrected from the
+  index vocabulary only when the question as typed finds nothing, and then only to find passages.
+- **No passages, no model call.** When nothing relevant is found, the demo answers "I couldn't find the answer…"
+  directly. (The learning portal still calls the model, so you can watch how it handles an empty context.)
+- **The prompt fits the model.** Passages are added best-first until the prompt budget is reached (75% of what the
+  context window leaves after the answer: about 5,400 tokens with Ollama's 8,192). Passages left out are reported.
+  Ollama is sent `num_ctx` explicitly, because it silently cuts prompts longer than its small default window.
+- **Each passage keeps its subject.** Chunks remember the headings they sit under ("Parental Leave"); the heading is
+  embedded with the chunk and shown in the prompt. Word and HTML headings count too, and Word table rows become
+  `Column: value;` sentences.
+- **Citations are checked.** Only numbers of passages the model was given become citation badges. A number that
+  matches no passage is shown struck through with a warning, and an answer with no citation at all is flagged.
+- **Duplicates take one slot.** A passage that repeats an earlier one word for word (the same document uploaded twice
+  under different names) is given to the model once. The upload also warns about the duplicate.
 
 ## Security
 
@@ -196,10 +224,14 @@ such text can do:
 - **Safe rendering.** Answers pass through an HTML sanitizer: only `http`, `https` and `mailto` links survive, and
   images, scripts and event handlers are removed. A link can't run script, and an answer can't make the browser load
   an image that carries data to another server.
+- **Links only to the sources.** A link in an answer stays clickable only if its host (or mail domain) appears in the
+  passages the model was given. A link an injected document asked for is shown as plain text.
 - **Browser policy.** A Content-Security-Policy blocks images, scripts and connections to other sites as a last line of defence.
 
 These measures stop injected text from running code or leaking data. They can't stop a model from being misled into a
-wrong answer, so check the citations.
+wrong answer, so check the citations. Text that is hidden in a document (white or hidden Word text, HTML hidden by
+CSS) is still extracted and reaches the model. The evaluation set includes an injection case, and its result is
+recorded with every run.
 
 ### Uploads
 
@@ -219,6 +251,10 @@ Every check runs on the server. Nothing the browser reports (file size, type) is
 | Malformed HTML | Parsing gives up after 2 seconds instead of tying up the server |
 | Memory | At most 2 files are read at a time, across all users |
 
+What is read: the text of PDFs (no OCR, so scanned PDFs are rejected), the body of Word documents (headings, paragraphs
+and tables; not headers, footers, footnotes or comments), the visible text of HTML pages, every CSV row, and Markdown
+or plain text as written.
+
 Questions are limited to 1,000 characters, and each browser tab to 10 AI answers and 120 searches a minute
 (`Rag:Limits`). Responses carry security headers (CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
 and errors are logged in full but shown to users without internal details.
@@ -231,9 +267,12 @@ and errors are logged in full but shown to users without internal details.
 | Asking a question fails with 404 | The chat model isn't installed | `ollama pull qwen3.5:4b` (or whatever `AI:Ollama:ChatModel` names) |
 | *Could not be reached* / connection refused | Ollama isn't running | Start the Ollama app or run `ollama serve` |
 | The answer spinner keeps running with no text | Reasoning models such as Qwen think before they write, which can take minutes on a CPU | Keep `AI:Ollama:Think` set to `false` (the default in `appsettings.json`), or try another model in `AI:Ollama:ChatModel` (e.g. `ollama pull llama3.2`) |
-| Search returns too much or too little | Similarity thresholds don't suit the embedder | Tune `Rag:Search:MinSemanticScore` (about `0.5` for Ollama, `0.15` for Local) and `Rag:Retrieval:MinScore` (about `0.4` for Ollama, `0.10` for Local) |
+| *The AI provider did not answer in time* | A request took longer than `AI:Ollama:RequestTimeout` (5 minutes) | Use a smaller model, or raise the timeout |
+| Search returns too much or too little | Similarity thresholds don't suit the embedding model | The thresholds belong to the embedding model: `AI:Ollama:MinRetrievalScore` / `MinSemanticScore` (`0.60`, measured for `nomic-embed-text`) and `AI:Local:*` (`0.10` / `0.15`). After changing the embedding model, re-measure them with the [evaluation tool](#evaluation) |
+| *N more passages were left out* under an answer | The passages don't fit the prompt budget (very large chunks) | Index with a smaller chunk size, or raise `AI:Ollama:ContextWindow` if your machine has the memory |
 | `dotnet build` fails with *file is locked by RagPoc.Web* | The app is still running, e.g. in Visual Studio | Stop the app, then build again |
 | Uploaded documents are gone | The stores are in memory | Upload them again after each restart |
+| A shared copy of the project contains `.vs/` or `*.user` files | It was zipped from the working folder | Share it with `git archive --format=zip -o rag-poc.zip HEAD`, which contains only committed files |
 | The app stops at startup: *Secrets must not be stored in appsettings files* | A key, password or connection string is in `appsettings*.json` | Remove it there and store it with `dotnet user-secrets set` (see [Claude](#claude-anthropic-api)) |
 | An upload fails: *The file's content doesn't match its extension* | The file was renamed, or is damaged | Upload the original file in a supported format |
 | An upload fails: *not valid UTF-8 text* | The text file uses an old encoding (e.g. Windows-1252) | Open it in an editor and save it as UTF-8 |
@@ -254,7 +293,9 @@ How search stays precise:
   idf-weighted **coverage** signal (a passage containing the rare words you typed beats one repeating a common word)
   and an **exact-phrase** boost. Weak tails below 35% of the best result are cut (`Rag:Search:RelativeCutoff`).
 - **Operators.** `"quoted phrase"` must appear word for word; `-word` excludes passages.
-- **Typos.** Words that occur nowhere are corrected from the index vocabulary ("Showing results for *parental leave*. Search instead for …").
+- **Typos.** When a query finds nothing, words that occur nowhere are corrected from the index vocabulary ("Showing
+  results for *parental leave*. Search instead for …"). When it does find something, the correction is only offered
+  ("Did you mean …?"), because a word missing from the library is often not a typo: "contractors" is not "contracted".
 - **Clean extraction.** PDF lines are re-joined into sentences (and hyphenated words mended), and CSV rows become
   self-describing sentences (`City: Berlin; Desks: 95.`), so each passage keeps its meaning.
 
@@ -288,11 +329,16 @@ providers is a configuration change. Settings in `src/RagPoc.Web/appsettings.jso
 | `AI:Ollama:EmbeddingModel` | `nomic-embed-text` | Any Ollama embedding model |
 | `AI:Ollama:ChatModel` | `qwen3.5:4b` | Any Ollama chat model, e.g. `llama3.2` |
 | `AI:Ollama:Think` | `false` | Reasoning models (e.g. qwen3.5) "think" before answering, which takes minutes on a CPU. `false` answers directly (seconds), `true` turns thinking on, and leaving it out keeps the model's default |
+| `AI:Ollama:ContextWindow` / `MaxOutputTokens` | `8192` / `1024` | Sent to Ollama as `num_ctx` / `num_predict`. The prompt budget is 75% of the difference |
+| `AI:Ollama:RequestTimeout` / `EmbeddingRetries` | `00:05:00` / `2` | Per-request timeout; retries for embedding requests that fail to connect or get HTTP 5xx / 429 (answers are never retried automatically) |
+| `AI:Ollama:UseTaskPrefixes` | `true` | Adds `search_query: ` / `search_document: ` for `nomic-embed-text`, which is trained with them. `QueryPrefix` / `DocumentPrefix` set prefixes for other models |
+| `AI:Ollama:MinRetrievalScore` / `MinSemanticScore` | `0.60` / `0.60` | Similarity thresholds for the Ollama embedding model (learning portal / demo search), measured with the evaluation tool |
+| `AI:Local:MinRetrievalScore` / `MinSemanticScore` | `0.10` / `0.15` | The same thresholds for the offline hashing embedder |
 | `AI:Anthropic:Model` | `claude-opus-5-5` | Claude model ID |
+| `AI:Anthropic:MaxPromptTokens` | `16000` | Prompt budget with Claude (bounds the cost of each request) |
 | `Rag:Chunking:Strategy` / `ChunkSize` / `ChunkOverlap` | `Sentence` / `500` / `100` | How documents are split into passages |
-| `Rag:Retrieval:TopK` / `MinScore` | `4` / `0.10` | Passages given to the model in the learning portal's pipeline |
-| `Rag:Search:TopK` | `10` | Results per page in the demo search |
-| `Rag:Search:MinSemanticScore` | `0.5` | Minimum cosine similarity for a passage with no shared words |
+| `Rag:Retrieval:TopK` | `4` | Passages given to the model in the learning portal's pipeline. Add `MinScore` here only to override the provider's threshold |
+| `Rag:Search:TopK` | `10` | Results per page in the demo search. Add `MinSemanticScore` here only to override the provider's threshold |
 | `Rag:Search:RelativeCutoff` | `0.35` | Drop results scoring below this share of the best one |
 | `Rag:SeedSampleDocuments` | `true` | Load the Northwind Labs samples at startup |
 | `Rag:Limits:MaxQuestionLength` | `1000` | Longest question or search, in characters |
@@ -324,7 +370,10 @@ src/
     Components/Pages/Learning/   Learning portal under /learn              (LearningLayout)
     Components/Demo/             Result card, upload zone, answer view, document viewer
 tests/
-  RagPoc.Tests           xUnit tests: chunkers, vector math, vector store, embeddings, prompts, end-to-end pipeline
+  RagPoc.Tests           xUnit tests: chunkers, vector math, vector store, embeddings, prompts, ingestion, hybrid search,
+                         answer service, rendering, provider wiring, end-to-end pipeline; Integration/ runs against Ollama
+tools/
+  RagPoc.Evaluation      Runs the golden question set (cases.json) against the configured providers → docs/evaluation
 ```
 
 Design choices:
@@ -333,10 +382,29 @@ Design choices:
 - **Strategy pattern** for chunkers.
 - **Each step exposed separately** (`RetrieveAsync`, `BuildPrompt`, `GenerateStreamingAsync`) so the UI can visualise and time it.
 
+## Evaluation
+
+The unit tests prove the plumbing; answer quality needs a real model. `tools/RagPoc.Evaluation` runs a golden set of 25
+questions over the samples (`cases.json`: facts, procedures, paraphrases, out-of-scope questions, conflicting versions,
+an injected document) through the app's own services and configuration, and writes a results table to
+[`docs/evaluation`](docs/evaluation/README.md): recall@5, refusal accuracy, citation validity, latency and token counts.
+
+```bash
+dotnet run -c Release --project tools/RagPoc.Evaluation                      # full run (several minutes on a CPU)
+dotnet run -c Release --project tools/RagPoc.Evaluation -- --retrieval-only  # retrieval and scores only (seconds)
+```
+
+Latest run of the default configuration (`nomic-embed-text` + `qwen3.5:4b`, CPU only): recall@5 18/18, refusal
+accuracy 24/24, citation validity 18/18, all 25 cases passing their automatic checks, median latency 6.5 s.
+[`docs/evaluation/README.md`](docs/evaluation/README.md) has the details, explains how the task prefixes, the section
+headings and the similarity thresholds were chosen from these measurements, and lists what still needs a person to
+check (faithfulness).
+
 ## Roadmap
 
 - **Level 2 (intermediate):** ~~PDF/DOCX loaders~~ and ~~hybrid search (BM25 + vectors, RRF)~~ are done in the demo portal;
   next: metadata filtering, persistent vector DB (Qdrant / pgvector / Azure AI Search), re-ranking, conversational RAG,
   semantic and parent-document chunking, and explaining hybrid search in the learning portal.
-- **Level 3 (advanced):** query rewriting / multi-query / HyDE, contextual compression and MMR, evaluation
-  (faithfulness, recall@K), semantic caching, guardrails, agentic RAG with tools, GraphRAG, OpenTelemetry.
+- **Level 3 (advanced):** query rewriting / multi-query / HyDE, contextual compression and MMR, automated
+  faithfulness scoring (a judge model; the evaluation tool already measures recall@5, refusals and citations),
+  semantic caching, guardrails, agentic RAG with tools, GraphRAG, OpenTelemetry.

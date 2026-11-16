@@ -20,10 +20,12 @@ namespace RagPoc.Core.Search;
 /// </list>
 /// <code>score = 1/(k + keyword rank) + 1/(k + vector rank) + (2 · coverage + phrase) / (k + 1)</code>
 /// Each signal is worth at most what a rank-1 position is worth (coverage twice that), so no single ranking dominates.
-/// Quoted phrases are required, <c>-words</c> are excluded, and misspelled words are corrected from the index vocabulary.
+/// Quoted phrases are required, <c>-words</c> are excluded, and when the query as typed finds nothing, misspelled words
+/// are corrected from the index vocabulary.
 /// </summary>
 public sealed class HybridSearchService(
     IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
+    IEmbeddingInputFormatter inputFormatter,
     IVectorStore vectorStore,
     IKeywordIndex keywordIndex,
     IOptions<SearchOptions> options) : IHybridSearchService
@@ -43,17 +45,26 @@ public sealed class HybridSearchService(
             return SearchResponse.Empty(request.Query, request.Mode);
         }
 
-        // 1. Spelling: a word that occurs nowhere in the knowledge base can never match, so correct it from the vocabulary.
+        var result = await RunAsync(query, request, settings, topK, cancellationToken);
+
+        // Spelling: a word that occurs nowhere in the knowledge base can never match a keyword. The corrected query only
+        // replaces the query as typed when that found nothing; otherwise it is merely suggested. A word missing from the
+        // index is often not a typo at all: "contractors" is a different question from "contracted", not a misspelling of it.
         string? correctedFrom = null;
         string? suggestion = null;
         var corrections = FindCorrections(query);
         if (corrections.Count > 0)
         {
             var corrected = query.ApplyCorrections(corrections);
-            if (request.AutoCorrect)
+            var correctedResult = request.AutoCorrect && result.Hits.Count == 0
+                ? await RunAsync(SearchQuery.Parse(corrected), request, settings, topK, cancellationToken)
+                : null;
+
+            if (correctedResult is { Hits.Count: > 0 })
             {
                 correctedFrom = query.Raw;
                 query = SearchQuery.Parse(corrected);
+                result = correctedResult;
             }
             else
             {
@@ -61,21 +72,40 @@ public sealed class HybridSearchService(
             }
         }
 
-        // 2. Keyword retrieval (every chunk that contains at least one query word).
+        return new SearchResponse(
+            request.Query, query, correctedFrom, suggestion, request.Mode, result.Hits, result.Facets, result.TotalMatches,
+            Math.Max(keywordIndex.Count, vectorStore.Count), result.QueryVector, stopwatch.Elapsed);
+    }
+
+    /// <summary>Retrieves, scores and ranks the passages for one query.</summary>
+    private async Task<RunResult> RunAsync(
+        SearchQuery query, SearchRequest request, SearchOptions settings, int topK, CancellationToken cancellationToken)
+    {
+        // 1. Keyword retrieval (every chunk that contains at least one query word).
         var keywordHits = request.Mode == SearchMode.Semantic
             ? []
             : await keywordIndex.SearchAsync(query.Terms, int.MaxValue, cancellationToken);
 
-        // 3. Vector retrieval.
+        // 2. Vector retrieval.
         var queryVector = ReadOnlyMemory<float>.Empty;
         IReadOnlyList<VectorSearchHit> vectorHits = [];
         if (request.Mode != SearchMode.Keyword && vectorStore.Count > 0)
         {
-            queryVector = await embeddingGenerator.GenerateVectorAsync(query.Text, cancellationToken: cancellationToken);
-            vectorHits = await vectorStore.SearchAsync(queryVector, Math.Max(settings.CandidatePoolSize, topK), cancellationToken);
+            queryVector = await embeddingGenerator.GenerateVectorAsync(inputFormatter.FormatQuery(query.Text), cancellationToken: cancellationToken);
+            var poolSize = Math.Max(settings.CandidatePoolSize, topK);
+            vectorHits = await vectorStore.SearchAsync(queryVector, poolSize, documentIds: null, cancellationToken);
+
+            if (request.DocumentIds is { Count: > 0 } scope)
+            {
+                // The global pool feeds the facets (result counts for every document). The selected documents also get a
+                // pool of their own: filtered after a global top-N, their semantic matches would be lost as soon as
+                // enough chunks in other documents scored higher.
+                var scoped = await vectorStore.SearchAsync(queryVector, poolSize, scope, cancellationToken);
+                vectorHits = [.. vectorHits.UnionBy(scoped, hit => hit.Chunk.Id)];
+            }
         }
 
-        // 4. Merge both candidate lists, apply the query operators, and score every survivor.
+        // 3. Merge both candidate lists, apply the query operators, and score every survivor.
         var matcher = QueryMatcher.Create(query);
         var candidates = new Dictionary<Guid, Candidate>();
         foreach (var hit in keywordHits)
@@ -118,7 +148,7 @@ public sealed class HybridSearchService(
             .ThenBy(c => c.Chunk.Index)
             .ToList();
 
-        // 5. Facets use the global cut-off; results use the cut-off within the selected documents.
+        // 4. Facets use the global cut-off; results use the cut-off within the selected documents.
         var facets = ApplyCutoff(ranked, settings.RelativeCutoff)
             .GroupBy(c => (c.Chunk.DocumentId, c.Chunk.DocumentTitle))
             .Select(g => new DocumentFacet(g.Key.DocumentId, g.Key.DocumentTitle, g.Count()))
@@ -136,10 +166,11 @@ public sealed class HybridSearchService(
                 c.MatchedTerms, c.ExactPhrase, c.Highlights))
             .ToList();
 
-        return new SearchResponse(
-            request.Query, query, correctedFrom, suggestion, request.Mode, hits, facets, matches.Count,
-            Math.Max(keywordIndex.Count, vectorStore.Count), queryVector, stopwatch.Elapsed);
+        return new RunResult(hits, facets, matches.Count, queryVector);
     }
+
+    private sealed record RunResult(
+        IReadOnlyList<SearchHit> Hits, IReadOnlyList<DocumentFacet> Facets, int TotalMatches, ReadOnlyMemory<float> QueryVector);
 
     private Dictionary<string, string> FindCorrections(SearchQuery query)
     {

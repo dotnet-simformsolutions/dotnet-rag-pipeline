@@ -104,13 +104,18 @@
                     <div class="chunk-list">
                         @foreach (var candidate in retrieval.Candidates)
                         {
-                            <ChunkCard Index="candidate.Chunk.Index" Text="@candidate.Chunk.Text" Dimmed="!candidate.PassedThreshold"
-                                       Title="@(candidate.PassedThreshold ? $"[{PassageNumber(candidate)}] {candidate.Chunk.DocumentTitle}" : candidate.Chunk.DocumentTitle)"
+                            var number = PassageNumber(candidate);
+                            <ChunkCard Index="candidate.Chunk.Index" Text="@candidate.Chunk.Text" Dimmed="number == 0"
+                                       Title="@(number > 0 ? $"[{number}] {candidate.Chunk.DocumentTitle}" : candidate.Chunk.DocumentTitle)"
                                        StartOffset="candidate.Chunk.StartOffset" EndOffset="candidate.Chunk.EndOffset">
                                 <Header>
                                     @if (!candidate.PassedThreshold)
                                     {
                                         <span class="badge badge-danger">filtered out</span>
+                                    }
+                                    else if (prompt is not null && number == 0)
+                                    {
+                                        <span class="badge badge-danger" title="Left out to keep the prompt within the model's context window">over token budget</span>
                                     }
                                     <ScoreBar Score="candidate.Score" Threshold="options.MinScore" />
                                 </Header>
@@ -127,12 +132,31 @@
                 {
                     <div class="row mb-1">
                         <span class="badge badge-primary">@prompt.ContextChunks.Count passages</span>
-                        <span class="badge">≈ @prompt.EstimatedTokens tokens</span>
+                        <span class="badge" title="Estimated at about 4 characters per token. The budget keeps the prompt within the model's context window.">
+                            ≈ @prompt.EstimatedTokens.ToString("N0", CultureInfo.InvariantCulture)@(prompt.MaxPromptTokens > 0 ? $" / {prompt.MaxPromptTokens.ToString("N0", CultureInfo.InvariantCulture)}" : null) tokens
+                        </span>
                         <span class="badge">@((prompt.SystemPrompt.Length + prompt.UserPrompt.Length).ToString("N0", CultureInfo.InvariantCulture)) chars</span>
                     </div>
+                    @if (prompt.DroppedChunks.Count > 0)
+                    {
+                        <div class="alert alert-warning mb-1">
+                            <Icon Name="alert" />
+                            <div>
+                                @prompt.DroppedChunks.Count relevant @(prompt.DroppedChunks.Count == 1 ? "chunk was" : "chunks were") left out: with them, the prompt would exceed
+                                the budget of @prompt.MaxPromptTokens.ToString("N0", CultureInfo.InvariantCulture) tokens. A prompt longer than the model's context
+                                window is cut without an error, which could silently remove passages or the instructions. Lower Top-K or index with smaller chunks.
+                            </div>
+                        </div>
+                    }
                     @if (prompt.ContextChunks.Count == 0)
                     {
-                        <div class="alert alert-warning mb-1"><Icon Name="alert" /><div>No chunk passed the threshold. The model is told there is no context and should reply that it can't find the answer. This is grounding at work.</div></div>
+                        <div class="alert alert-warning mb-1">
+                            <Icon Name="alert" />
+                            <div>
+                                No chunk passed the threshold. The model is told there is no context and should reply that it can't find the answer. This is grounding at work.
+                                This page still calls the model, so you can see how it behaves; the demo portal skips the call and gives the not-found answer directly.
+                            </div>
+                        </div>
                     }
                     <details>
                         <summary class="small" style="cursor:pointer;font-weight:600">Show the full prompt sent to the model</summary>
@@ -162,9 +186,19 @@
                         }
                         else
                         {
-                            <MarkdownView Markdown="@answer.ToString()" Class="@(generateStatus == StepStatus.Running ? "cursor" : null)" />
+                            <MarkdownView Markdown="@answer.ToString()" Sources="sources" Class="@(generateStatus == StepStatus.Running ? "cursor" : null)" />
                         }
                     </div>
+                    @if (generateStatus == StepStatus.Done && invalidCitations.Count > 0)
+                    {
+                        <div class="alert alert-warning mt-1 mb-0">
+                            <Icon Name="alert" />
+                            <div>
+                                The answer cites @string.Join(", ", invalidCitations.Select(n => $"[{n}]")), but the prompt only had
+                                @(prompt?.ContextChunks.Count ?? 0) passages. Invented citation numbers are shown struck through instead of as sources.
+                            </div>
+                        </div>
+                    }
                 }
                 @if (notice is not null)
                 {
@@ -260,7 +294,9 @@
     private RetrievalResult? retrieval;
     private RagPrompt? prompt;
     private readonly StringBuilder answer = new();
+    private AnswerSources? sources;
     private IReadOnlyList<int> citations = [];
+    private IReadOnlyList<int> invalidCitations = [];
 
     private StepStatus embedStatus, retrieveStatus, augmentStatus, generateStatus;
     private TimeSpan? promptDuration, generationDuration, timeToFirstToken, totalDuration;
@@ -318,6 +354,7 @@
             augmentStatus = StepStatus.Running;
             var stopwatch = Stopwatch.StartNew();
             prompt = Pipeline.BuildPrompt(askedQuestion, retrieval);
+            sources = AnswerSources.From(prompt.ContextChunks);
             promptDuration = stopwatch.Elapsed;
             augmentStatus = StepStatus.Done;
 
@@ -329,7 +366,7 @@
 
             AddToHistory(askedQuestion);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             MarkRunningSteps(StepStatus.Skipped);
             notice = "Stopped by user.";
@@ -343,7 +380,9 @@
         finally
         {
             totalDuration = total.Elapsed;
-            citations = MarkdownRenderer.ExtractCitations(answer.ToString());
+            var passageCount = prompt?.ContextChunks.Count ?? 0;
+            citations = MarkdownRenderer.ExtractCitations(answer.ToString(), passageCount);
+            invalidCitations = MarkdownRenderer.FindInvalidCitations(answer.ToString(), passageCount);
             isRunning = false;
             cancellation?.Dispose();
             cancellation = null;
@@ -395,7 +434,8 @@
         retrieval = null;
         prompt = null;
         answer.Clear();
-        citations = [];
+        sources = null;
+        citations = invalidCitations = [];
         embedStatus = retrieveStatus = augmentStatus = generateStatus = StepStatus.Pending;
         promptDuration = generationDuration = timeToFirstToken = totalDuration = null;
         error = notice = null;
@@ -419,9 +459,23 @@
         }
     }
 
-    /// <summary>Position of a chunk in the prompt ([1], [2], …), matching the citation numbers.</summary>
-    private int PassageNumber(RetrievedChunk candidate) =>
-        retrieval is null ? 0 : retrieval.RelevantChunks.ToList().IndexOf(candidate) + 1;
+    /// <summary>
+    /// Position of a chunk in the prompt ([1], [2], …), matching the citation numbers; 0 when it is not in the prompt
+    /// (below the threshold, or over the token budget). Before the prompt is built, chunks that passed the threshold are numbered.
+    /// </summary>
+    private int PassageNumber(RetrievedChunk candidate)
+    {
+        var passages = prompt?.ContextChunks ?? retrieval?.RelevantChunks ?? [];
+        for (var i = 0; i < passages.Count; i++)
+        {
+            if (ReferenceEquals(passages[i], candidate))
+            {
+                return i + 1;
+            }
+        }
+
+        return 0;
+    }
 
     private static string FormatDuration(TimeSpan? duration) => duration is { } d ? DisplayFormat.Duration(d) : "–";
 

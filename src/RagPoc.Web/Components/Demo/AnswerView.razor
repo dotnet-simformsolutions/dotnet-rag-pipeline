@@ -37,7 +37,10 @@
 
     @if (Turn.Search?.CorrectedFrom is not null)
     {
-        <p class="small muted mb-1">Searched for <strong>@Turn.Search.Parsed.Raw</strong> (corrected from "@Turn.Search.CorrectedFrom").</p>
+        <p class="small muted mb-1">
+            Nothing matched "@Turn.Search.CorrectedFrom", so passages were found for <strong>@Turn.Search.Parsed.Raw</strong>.
+            The model was asked your question as you wrote it.
+        </p>
     }
 
     @if (Turn.Error is not null)
@@ -46,40 +49,69 @@
     }
     else if (Turn.Answer.Length > 0)
     {
-        <MarkdownView Markdown="@Turn.Answer.ToString()" Class="@(Turn.Status == TurnStatus.Answering ? "answer-text cursor" : "answer-text")" />
+        <MarkdownView Markdown="@Turn.Answer.ToString()" Sources="Turn.Preparation?.Sources"
+                      Class="@(Turn.Status == TurnStatus.Answering ? "answer-text cursor" : "answer-text")" />
     }
     else if (Turn.Status == TurnStatus.Done)
     {
         <p class="muted mb-0">No answer was produced.</p>
     }
 
-    @if (Turn.Search is { Hits.Count: > 0 } search)
+    @if (Turn.Status == TurnStatus.Done && Turn.Error is null && Turn.Preparation is { CallsModel: true })
     {
+        @if (Turn.InvalidCitations.Count > 0)
+        {
+            <p class="answer-warning">
+                <Icon Name="alert" Size="14" />
+                The answer cites @string.Join(", ", Turn.InvalidCitations.Select(n => $"[{n}]")), but the model was only given
+                @SourceCount @(SourceCount == 1 ? "passage" : "passages"). Check those statements against the sources.
+            </p>
+        }
+        else if (Turn.Citations.Count == 0 && !IsNotFoundAnswer)
+        {
+            <p class="answer-warning">
+                <Icon Name="alert" Size="14" />
+                This answer cites no passage, so it may not come from your documents. Check it against the sources below.
+            </p>
+        }
+    }
+
+    @if (Turn.Preparation is { Prompt.ContextChunks.Count: > 0 } preparation)
+    {
+        var hits = Turn.Search?.Hits.ToDictionary(h => h.Chunk.Id) ?? [];
         <ol class="answer-sources">
-            @foreach (var hit in search.Hits)
+            @for (var i = 0; i < preparation.Prompt.ContextChunks.Count; i++)
             {
-                var number = hit.Rank;
-                var snippet = TextHighlighter.BuildSnippet(hit.Chunk.Text, hit.Highlights, maxLength: 160);
+                var number = i + 1;
+                var chunk = preparation.Prompt.ContextChunks[i].Chunk;
+                var snippet = TextHighlighter.BuildSnippet(chunk.Text, hits.TryGetValue(chunk.Id, out var hit) ? hit.Highlights : [], maxLength: 160);
                 <li class="@(Turn.Status == TurnStatus.Done && !Turn.Citations.Contains(number) ? "uncited" : null)">
-                    <button type="button" class="source-button" @onclick="() => Viewer.Open(hit.Chunk, search.Parsed)" title="Open this passage in the document">
+                    <button type="button" class="source-button" @onclick="() => Viewer.Open(chunk, preparation.Search.Parsed)" title="Open this passage in the document">
                         <span class="cite">@number</span>
                         <span class="source-body">
-                            <span class="source-title">@hit.Chunk.DocumentTitle <span class="subtle">· passage @(hit.Chunk.Index + 1)</span></span>
+                            <span class="source-title">@chunk.DocumentTitle <span class="subtle">· @(chunk.Section is { } section ? $"{section} · " : null)passage @(chunk.Index + 1)</span></span>
                             <span class="source-snippet"><HighlightedText Segments="snippet.Segments" StartsMidText="snippet.StartsMidText" EndsMidText="snippet.EndsMidText" /></span>
                         </span>
                     </button>
                 </li>
             }
         </ol>
+        @if (preparation.Prompt.DroppedChunks.Count > 0)
+        {
+            <p class="small muted mt-1 mb-0">
+                @preparation.Prompt.DroppedChunks.Count more matching @(preparation.Prompt.DroppedChunks.Count == 1 ? "passage was" : "passages were")
+                left out to keep the prompt within the model's context window.
+            </p>
+        }
     }
     else if (Turn.Status == TurnStatus.Done && Turn.Error is null)
     {
         <p class="small muted mt-1 mb-0">
-            No passage matched, so the model was told there is no context. @(Documents.GetAll().Count == 0 ? "Upload documents in the Library first." : "Try other words.")
+            No passage matched, so the model was not asked. @(Documents.GetAll().Count == 0 ? "Upload documents in the Library first." : "Try other words.")
         </p>
     }
 
-    @if (!Compact && Turn.Status == TurnStatus.Done && Turn.Search is { Hits.Count: > 0 })
+    @if (!Compact && Turn.Status == TurnStatus.Done && Turn.Preparation is { CallsModel: true })
     {
         <div class="answer-foot">
             Generated by <strong>@Providers.ChatModel</strong> from the passages above.
@@ -102,7 +134,9 @@
 
     private CancellationTokenSource? cancellation;
 
-    private int SourceCount => Turn.Search?.Hits.Count ?? 0;
+    private int SourceCount => Turn.Preparation?.Prompt.ContextChunks.Count ?? 0;
+
+    private bool IsNotFoundAnswer => RagPromptFormat.IsNotFoundAnswer(Turn.Answer.ToString());
 
     protected override async Task OnParametersSetAsync()
     {
@@ -133,12 +167,13 @@
             Turn.Status = TurnStatus.Searching;
             var preparation = await Answers.PrepareAsync(Turn.Question, Turn.DocumentIds, token);
             Turn.Search = preparation.Search;
+            Turn.Preparation = preparation;
 
             Turn.Status = TurnStatus.Answering;
             StateHasChanged();
 
             var lastRender = TimeSpan.Zero;
-            await foreach (var update in Answers.StreamAsync(preparation.Prompt, token))
+            await foreach (var update in Answers.StreamAsync(preparation, token))
             {
                 Turn.Answer.Append(update.Text);
 
@@ -152,7 +187,7 @@
 
             Turn.Status = TurnStatus.Done;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             Turn.Status = TurnStatus.Stopped;
         }
@@ -165,7 +200,8 @@
         finally
         {
             Turn.Duration = total.Elapsed;
-            Turn.Citations = MarkdownRenderer.ExtractCitations(Turn.Answer.ToString());
+            Turn.Citations = MarkdownRenderer.ExtractCitations(Turn.Answer.ToString(), SourceCount);
+            Turn.InvalidCitations = MarkdownRenderer.FindInvalidCitations(Turn.Answer.ToString(), SourceCount);
             cancellation.Dispose();
             cancellation = null;
         }

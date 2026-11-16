@@ -13,18 +13,32 @@ namespace RagPoc.Tests.Web;
 
 public class DocumentUploadServiceTests
 {
-    private readonly InMemoryDocumentStore _documents = new();
-    private readonly InMemoryVectorStore _vectors = new();
+    private readonly InMemoryDocumentStore _documents;
+    private readonly InMemoryVectorStore _vectors;
     private readonly DocumentUploadService _uploads;
 
     public DocumentUploadServiceTests()
     {
-        var chunkers = new TextChunkerFactory([new FixedSizeChunker(), new SentenceChunker()]);
-        var ingestion = new DocumentIngestionService(
-            chunkers, new LocalHashingEmbeddingGenerator(), _vectors, new InMemoryKeywordIndex(), _documents,
-            NullLogger<DocumentIngestionService>.Instance);
+        var rag = new TestRag();
+        _documents = rag.Documents;
+        _vectors = rag.Vectors;
         _uploads = new DocumentUploadService(
-            new DocumentTextExtractor(), ingestion, _documents, Opts.Create(new ChunkingOptions()), Opts.Create(new UsageLimitOptions()));
+            new DocumentTextExtractor(), rag.Ingestion, _documents, Opts.Create(new ChunkingOptions()), Opts.Create(new UsageLimitOptions()));
+    }
+
+    [Fact]
+    public async Task The_same_content_under_another_name_is_reported_as_a_duplicate()
+    {
+        const string Policy = "Every employee receives 24 days of paid annual leave per year.";
+        var original = await UploadAsync("leave-policy.md", Policy);
+
+        var copy = await UploadAsync("leave-policy-copy.md", Policy);
+        var replaced = await UploadAsync("leave-policy-copy.md", Policy);
+
+        Assert.Empty(original.DuplicateOf);
+        Assert.Equal([original.Document.Title], copy.DuplicateOf);
+        Assert.True(replaced.ReplacedExisting);
+        Assert.Equal([original.Document.Title], replaced.DuplicateOf); // the original, not the version it replaced
     }
 
     private Task<UploadOutcome> UploadAsync(string fileName, string text)

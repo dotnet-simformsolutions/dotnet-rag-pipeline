@@ -48,7 +48,42 @@ public class DocumentTextExtractorTests
 
         Assert.Equal("Word", document.Format);
         Assert.Equal("Onboarding Guide", document.Title);
-        Assert.Equal("Onboarding Guide\nNew joiners get a laptop on day one.", document.Text);
+        Assert.Equal("# Onboarding Guide\nNew joiners get a laptop on day one.", document.Text);
+    }
+
+    [Fact]
+    public async Task Word_headings_become_markdown_headings_and_table_rows_keep_their_column_names()
+    {
+        using var docx = new MemoryStream(TestDocuments.Docx(("word/document.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Plans</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tr><w:tc><w:p><w:r><w:t>Plan</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Price</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Storage</w:t></w:r></w:p></w:tc></w:tr>
+              <w:tr><w:tc><w:p><w:r><w:t>Starter</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>$6</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>100 GB</w:t></w:r></w:p></w:tc></w:tr>
+              <w:tr><w:tc><w:p><w:r><w:t>Business</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>$12</w:t></w:r></w:p><w:p><w:r><w:t>per user</w:t></w:r></w:p></w:tc><w:tc/></w:tr>
+            </w:tbl>
+            <w:p><w:r><w:t>All plans can be billed yearly.</w:t></w:r></w:p>
+            </w:body></w:document>
+            """)));
+
+        var document = await _extractor.ExtractAsync(docx, "plans.docx");
+
+        Assert.Equal(
+            "## Plans\nPlan: Starter; Price: $6; Storage: 100 GB.\nPlan: Business; Price: $12 per user.\nAll plans can be billed yearly.",
+            document.Text);
+    }
+
+    [Fact]
+    public async Task Html_headings_become_markdown_headings()
+    {
+        using var html = Utf8("<html><body><h2 class=\"x\">\n  Parental <b>leave</b>\n</h2><p>Up to 16 weeks.</p></body></html>");
+
+        var document = await _extractor.ExtractAsync(html, "leave.html");
+
+        Assert.Contains("## Parental leave", document.Text, StringComparison.Ordinal);
+        Assert.Contains("Up to 16 weeks.", document.Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -93,7 +128,7 @@ public class DocumentTextExtractorTests
         var document = await _extractor.ExtractAsync(html, "faq.html");
 
         Assert.Equal("FAQ", document.Title);
-        Assert.Equal("Plans\nTom & Jerry pay $6.", document.Text);
+        Assert.Equal("# Plans\nTom & Jerry pay $6.", document.Text);
     }
 
     [Fact]

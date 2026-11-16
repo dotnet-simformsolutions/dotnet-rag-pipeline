@@ -44,6 +44,42 @@ public class InMemoryVectorStoreTests
     }
 
     [Fact]
+    public async Task Vectors_of_another_dimension_are_rejected_and_search_keeps_working()
+    {
+        var store = new InMemoryVectorStore();
+        await store.UpsertAsync([Chunk(DocA, 0, 1f, 0f), Chunk(DocA, 1, 0f, 1f)]);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.UpsertAsync([Chunk(DocB, 0, 1f, 0f, 0f)]));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.UpsertAsync([Chunk(DocB, 0)]));
+
+        Assert.Equal(2, store.Count);
+        Assert.Equal(2, (await store.SearchAsync(new float[] { 1f, 0f }, topK: 5)).Count);
+    }
+
+    [Fact]
+    public async Task A_new_dimension_is_accepted_once_the_store_is_empty_again()
+    {
+        var store = new InMemoryVectorStore();
+        await store.UpsertAsync([Chunk(DocA, 0, 1f, 0f)]);
+        await store.DeleteByDocumentAsync(DocA);
+
+        await store.UpsertAsync([Chunk(DocB, 0, 1f, 0f, 0f)]);
+
+        Assert.Equal(1, store.Count);
+    }
+
+    [Fact]
+    public async Task The_document_filter_is_applied_before_the_top_k()
+    {
+        var store = new InMemoryVectorStore();
+        await store.UpsertAsync([Chunk(DocA, 0, 1f, 0f), Chunk(DocA, 1, 0.9f, 0.1f), Chunk(DocB, 0, 0f, 1f)]);
+
+        var hits = await store.SearchAsync(new float[] { 1f, 0f }, topK: 1, documentIds: new HashSet<Guid> { DocB });
+
+        Assert.Equal(DocB, Assert.Single(hits).Chunk.DocumentId);
+    }
+
+    [Fact]
     public async Task Chunks_of_a_document_are_returned_in_index_order()
     {
         var store = new InMemoryVectorStore();

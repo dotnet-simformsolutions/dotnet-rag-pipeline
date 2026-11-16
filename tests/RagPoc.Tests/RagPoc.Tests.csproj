@@ -21,6 +21,8 @@
     <ProjectReference Include="..\..\src\RagPoc.Core\RagPoc.Core.csproj" />
     <ProjectReference Include="..\..\src\RagPoc.Infrastructure\RagPoc.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\RagPoc.Web\RagPoc.Web.csproj" />
+    <!-- The evaluation harness and golden set, reused by the Ollama integration tests. -->
+    <ProjectReference Include="..\..\tools\RagPoc.Evaluation\RagPoc.Evaluation.csproj" />
   </ItemGroup>
 
 </Project>

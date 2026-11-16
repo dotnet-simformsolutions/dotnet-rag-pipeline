@@ -3,7 +3,10 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using OllamaSharp;
+using OllamaSharp.Models;
 using RagPoc.Core.Abstractions;
+using RagPoc.Core.Options;
+using RagPoc.Core.Retrieval;
 using RagPoc.Infrastructure.Chat;
 using RagPoc.Infrastructure.Configuration;
 using RagPoc.Infrastructure.Documents;
@@ -14,9 +17,21 @@ namespace RagPoc.Infrastructure.DependencyInjection;
 public static class InfrastructureServiceCollectionExtensions
 {
     /// <summary>
+    /// The token estimate assumes about 4 characters per token, which holds for English prose. Other languages,
+    /// numbers and code need more tokens per character, so a quarter of the space left for the prompt is kept free.
+    /// </summary>
+    internal const double PromptBudgetShare = 0.75;
+
+    /// <summary>First wait before an embedding request is retried; doubled for every further attempt.</summary>
+    private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
     /// Registers the <see cref="IEmbeddingGenerator{TInput,TEmbedding}"/> and <see cref="IChatClient"/>
     /// selected in the "AI" configuration section. RagPoc.Core only sees the abstractions, so
     /// switching providers is a configuration change, not a code change.
+    /// Also sets what depends on the providers: the embedding input format (task prefixes), the similarity
+    /// thresholds of the embedding model, and the prompt token budget of the chat model. Call it <em>before</em> binding
+    /// the "Rag" configuration sections, so values set explicitly there override these defaults.
     /// </summary>
     public static IServiceCollection AddRagAiProviders(this IServiceCollection services, IConfiguration configuration)
     {
@@ -26,16 +41,38 @@ public static class InfrastructureServiceCollectionExtensions
         var options = section.Get<AiOptions>() ?? new AiOptions();
         services.Configure<AiOptions>(section);
 
-        services.AddEmbeddingGenerator(_ => CreateEmbeddingGenerator(options)).UseLogging();
+        var embeddings = services.AddEmbeddingGenerator(_ => CreateEmbeddingGenerator(options));
+        if (options.EmbeddingProvider == EmbeddingProvider.Ollama && options.Ollama.EmbeddingRetries > 0)
+        {
+            embeddings.Use(inner => new RetryingEmbeddingGenerator(inner, options.Ollama.EmbeddingRetries, FirstRetryDelay));
+        }
+
+        embeddings.UseLogging();
+        services.AddSingleton<IEmbeddingInputFormatter>(CreateInputFormatter(options));
 
         var chat = services.AddChatClient(_ => CreateChatClient(options));
-        if (options.ChatProvider == ChatProvider.Ollama && options.Ollama.Think is { } think)
+        if (options.ChatProvider == ChatProvider.Ollama)
         {
-            // OllamaSharp sends the "think" option to Ollama; it is read from ChatOptions.AdditionalProperties.
-            chat.ConfigureOptions(chatOptions => (chatOptions.AdditionalProperties ??= new())["think"] = think);
+            // OllamaSharp reads these from ChatOptions.AdditionalProperties and sends them to Ollama.
+            chat.ConfigureOptions(chatOptions =>
+            {
+                if (options.Ollama.Think is { } think)
+                {
+                    (chatOptions.AdditionalProperties ??= new())["think"] = think;
+                }
+
+                chatOptions.AddOllamaOption(OllamaOption.NumCtx, options.Ollama.ContextWindow);
+                chatOptions.AddOllamaOption(OllamaOption.NumPredict, options.Ollama.MaxOutputTokens);
+            });
         }
 
         chat.UseLogging();
+
+        IRelevanceThresholds thresholds = options.EmbeddingProvider == EmbeddingProvider.Ollama ? options.Ollama : options.Local;
+        services.Configure<RetrievalOptions>(retrieval => retrieval.MinScore = thresholds.MinRetrievalScore);
+        services.Configure<SearchOptions>(search => search.MinSemanticScore = thresholds.MinSemanticScore);
+        services.Configure<PromptOptions>(prompt => prompt.MaxPromptTokens = MaxPromptTokens(options));
+
         services.AddSingleton(Describe(options));
 
         return services;
@@ -48,11 +85,49 @@ public static class InfrastructureServiceCollectionExtensions
         return services;
     }
 
+    /// <summary>
+    /// The prompt budget of the chat model. With Ollama the prompt and the answer share the context window, and a prompt
+    /// that does not fit is cut without an error, so the budget is what is left after the answer, minus a safety margin.
+    /// </summary>
+    internal static int MaxPromptTokens(AiOptions options) =>
+        options.ChatProvider switch
+        {
+            ChatProvider.Ollama => (int)((options.Ollama.ContextWindow - options.Ollama.MaxOutputTokens) * PromptBudgetShare),
+            ChatProvider.Anthropic => options.Anthropic.MaxPromptTokens,
+            _ => PromptOptions.DefaultMaxPromptTokens,
+        };
+
+    /// <summary>
+    /// An HttpClient for Ollama with an explicit timeout. The client lives as long as the app (the AI clients are
+    /// singletons), so connections are recycled periodically to pick up DNS changes.
+    /// </summary>
+    internal static HttpClient CreateOllamaHttpClient(OllamaOptions options, HttpMessageHandler? handler = null) =>
+        new(handler ?? new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+        {
+            BaseAddress = options.Endpoint,
+            Timeout = options.RequestTimeout,
+        };
+
+    /// <summary>Task prefixes of embedding models trained with them (from their model cards), unless configured otherwise.</summary>
+    internal static EmbeddingInputFormatter CreateInputFormatter(AiOptions options)
+    {
+        if (options.EmbeddingProvider != EmbeddingProvider.Ollama || !options.Ollama.UseTaskPrefixes)
+        {
+            return EmbeddingInputFormatter.None;
+        }
+
+        var (query, document) = options.Ollama.EmbeddingModel.StartsWith("nomic-embed-text", StringComparison.OrdinalIgnoreCase)
+            ? ("search_query: ", "search_document: ")
+            : (string.Empty, string.Empty);
+
+        return new EmbeddingInputFormatter(options.Ollama.QueryPrefix ?? query, options.Ollama.DocumentPrefix ?? document);
+    }
+
     private static IEmbeddingGenerator<string, Embedding<float>> CreateEmbeddingGenerator(AiOptions options) =>
         options.EmbeddingProvider switch
         {
             EmbeddingProvider.Local => new LocalHashingEmbeddingGenerator(options.Local.Dimensions),
-            EmbeddingProvider.Ollama => new OllamaApiClient(options.Ollama.Endpoint, options.Ollama.EmbeddingModel),
+            EmbeddingProvider.Ollama => new OllamaApiClient(CreateOllamaHttpClient(options.Ollama), options.Ollama.EmbeddingModel),
             _ => throw new NotSupportedException($"Unknown embedding provider '{options.EmbeddingProvider}'."),
         };
 
@@ -60,7 +135,7 @@ public static class InfrastructureServiceCollectionExtensions
         options.ChatProvider switch
         {
             ChatProvider.Offline => new OfflineExtractiveChatClient(),
-            ChatProvider.Ollama => new OllamaApiClient(options.Ollama.Endpoint, options.Ollama.ChatModel),
+            ChatProvider.Ollama => new OllamaApiClient(CreateOllamaHttpClient(options.Ollama), options.Ollama.ChatModel),
             ChatProvider.Anthropic => CreateAnthropicChatClient(options.Anthropic),
             _ => throw new NotSupportedException($"Unknown chat provider '{options.ChatProvider}'."),
         };

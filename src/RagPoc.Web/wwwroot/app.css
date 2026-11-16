@@ -697,6 +697,18 @@ details.settings[open] > summary { margin-bottom: .75rem; }
     text-align: center;
     vertical-align: super;
 }
+/* A citation number that matches no passage given to the model: shown as plain text, never as a source badge. */
+.cite-invalid {
+    color: var(--warning);
+    text-decoration: line-through;
+    cursor: help;
+}
+/* A link the answer contained, to an address no passage mentions: kept as text, not clickable. */
+.link-removed {
+    color: var(--text-muted);
+    text-decoration: underline dotted;
+    cursor: help;
+}
 .answer-box {
     border: 1px solid var(--border);
     border-radius: var(--radius);

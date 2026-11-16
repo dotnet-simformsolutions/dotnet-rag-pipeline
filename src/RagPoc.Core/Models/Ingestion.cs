@@ -10,4 +10,11 @@ public sealed record IngestionResult(
     SourceDocument Document,
     IReadOnlyList<DocumentChunk> Chunks,
     TimeSpan ChunkingDuration,
-    TimeSpan EmbeddingDuration);
+    TimeSpan EmbeddingDuration)
+{
+    /// <summary>
+    /// Documents that were already in the knowledge base with exactly the same content. Identical passages crowd the
+    /// prompt (two slots, one passage's worth of information), so callers should warn about them.
+    /// </summary>
+    public IReadOnlyList<SourceDocument> Duplicates { get; init; } = [];
+}

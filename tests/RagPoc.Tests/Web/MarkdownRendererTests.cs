@@ -1,3 +1,4 @@
+using RagPoc.Core.Models;
 using RagPoc.Web.Services;
 
 namespace RagPoc.Tests.Web;
@@ -7,7 +8,7 @@ public class MarkdownRendererTests
 {
     private readonly MarkdownRenderer _renderer = new();
 
-    private string Render(string markdown) => _renderer.Render(markdown).Value;
+    private string Render(string markdown, AnswerSources? sources = null) => _renderer.Render(markdown, sources).Value;
 
     [Theory]
     [InlineData("[click](javascript:alert(document.cookie))")]
@@ -53,6 +54,53 @@ public class MarkdownRendererTests
         Assert.Contains("href=\"https://example.com/policy\"", html, StringComparison.Ordinal);
         Assert.Contains("href=\"mailto:hr@example.com\"", html, StringComparison.Ordinal);
         Assert.Contains("rel=\"noopener noreferrer nofollow\"", html, StringComparison.Ordinal);
+    }
+
+    private static AnswerSources Sources(int passageCount, params string[] passageTexts)
+    {
+        var passages = passageTexts.Concat(Enumerable.Repeat("Some passage.", Math.Max(0, passageCount - passageTexts.Length)))
+            .Select((text, i) => new RetrievedChunk(new DocumentChunk(Guid.NewGuid(), Guid.NewGuid(), "Doc", i, text, 0, text.Length, new float[] { 1f }), 1f, i + 1, true))
+            .ToList();
+        return AnswerSources.From(passages);
+    }
+
+    [Fact]
+    public void Only_citations_of_passages_the_model_was_given_become_badges()
+    {
+        var html = Render("The hotel limit is 500 EUR [7] and the meal limit is $60 [3]. There is no cap [0].", Sources(5));
+
+        Assert.Contains("<sup class=\"cite\">3</sup>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<sup class=\"cite\">7</sup>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<sup class=\"cite\">0</sup>", html, StringComparison.Ordinal);
+        Assert.Contains("class=\"cite-invalid\"", html, StringComparison.Ordinal);
+        Assert.Contains("[7]</span>", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Citation_extraction_separates_valid_and_invalid_numbers()
+    {
+        const string Answer = "A [1], B [7], C [3][1], D [0].";
+
+        Assert.Equal([1, 7, 3, 0], MarkdownRenderer.ExtractCitations(Answer));
+        Assert.Equal([1, 3], MarkdownRenderer.ExtractCitations(Answer, passageCount: 5));
+        Assert.Equal([7, 0], MarkdownRenderer.FindInvalidCitations(Answer, passageCount: 5));
+    }
+
+    [Fact]
+    public void An_answer_can_only_link_to_hosts_its_passages_mention()
+    {
+        var sources = Sources(2, "See https://intranet.northwind.example/leave for the form.", "Mail security@northwind.example.");
+
+        var html = Render(
+            "Use [the form](https://intranet.northwind.example/leave), mail [security](mailto:security@northwind.example), "
+            + "or [log in here](https://evil.example/login) at https://evil.example/x.",
+            sources);
+
+        Assert.Contains("href=\"https://intranet.northwind.example/leave\"", html, StringComparison.Ordinal);
+        Assert.Contains("href=\"mailto:security@northwind.example\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("href=\"https://evil.example", html, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"link-removed\"", html, StringComparison.Ordinal);
+        Assert.Contains("log in here", html, StringComparison.Ordinal);
     }
 
     [Fact]

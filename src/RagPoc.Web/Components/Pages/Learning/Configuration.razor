@@ -4,6 +4,8 @@
 @inject IOptions<AiOptions> AiOptions
 @inject IOptions<ChunkingOptions> ChunkingDefaults
 @inject IOptions<RetrievalOptions> RetrievalDefaults
+@inject IOptions<SearchOptions> SearchDefaults
+@inject IOptions<PromptOptions> PromptDefaults
 
 <PageTitle>Configuration · RAG.NET</PageTitle>
 
@@ -36,13 +38,18 @@
 
 <div class="card mt-2">
     <h2 class="card-title"><Icon Name="sliders" /> RAG defaults</h2>
-    <p class="card-subtitle">Defaults from the <code>Rag</code> section. You can override them per request in the UI.</p>
+    <p class="card-subtitle">
+        Defaults from the <code>Rag</code> section. You can override them per request in the UI. The similarity thresholds
+        come from the embedding provider and the prompt budget from the chat provider, because both depend on the model.
+    </p>
     <div class="row">
         <span class="badge badge-primary">Chunking: @ChunkingDefaults.Value.Strategy</span>
         <span class="badge">Chunk size: @ChunkingDefaults.Value.ChunkSize chars</span>
         <span class="badge">Overlap: @ChunkingDefaults.Value.ChunkOverlap chars</span>
         <span class="badge badge-primary">Top-K: @RetrievalDefaults.Value.TopK</span>
         <span class="badge">Min score: @DisplayFormat.Score(RetrievalDefaults.Value.MinScore)</span>
+        <span class="badge">Search min semantic score: @DisplayFormat.Score(SearchDefaults.Value.MinSemanticScore)</span>
+        <span class="badge">Prompt budget: @PromptDefaults.Value.MaxPromptTokens.ToString("N0", CultureInfo.InvariantCulture) tokens</span>
     </div>
 </div>
 
@@ -115,10 +122,10 @@
           "Ollama": {
             "Endpoint": "http://localhost:11434",
             "ChatModel": "llama3.2",
-            "EmbeddingModel": "nomic-embed-text"
+            "EmbeddingModel": "nomic-embed-text",
+            "ContextWindow": 8192
           }
-        },
-        "Rag": { "Retrieval": { "MinScore": 0.40 } }
+        }
         """;
 
     private const string AnthropicKey =

@@ -28,7 +28,10 @@ public sealed record SearchRequest(string Query)
     /// <summary>Only search these documents (null or empty = all documents).</summary>
     public IReadOnlySet<Guid>? DocumentIds { get; init; }
 
-    /// <summary>Fix misspelled words automatically when the query as typed finds nothing.</summary>
+    /// <summary>
+    /// Fix misspelled words automatically when the query as typed finds nothing. When it finds something, the
+    /// correction is only offered as <see cref="SearchResponse.Suggestion"/>.
+    /// </summary>
     public bool AutoCorrect { get; init; } = true;
 }
 
@@ -61,8 +64,12 @@ public sealed record DocumentFacet(Guid DocumentId, string Title, int HitCount);
 /// <summary>Everything the search engine did for a query.</summary>
 /// <param name="Query">The query as typed.</param>
 /// <param name="Parsed">The query that was actually run (after auto-correction).</param>
-/// <param name="CorrectedFrom">When the query was auto-corrected, the original text ("Search instead for …").</param>
-/// <param name="Suggestion">A corrected query that was NOT applied, because the original already found results ("Did you mean …").</param>
+/// <param name="CorrectedFrom">
+/// When the query as typed found nothing and the corrected query was run instead, the original text ("Search instead for …").
+/// </param>
+/// <param name="Suggestion">
+/// A corrected query that was NOT applied, because the original found results or auto-correct was off ("Did you mean …").
+/// </param>
 /// <param name="Hits">Ranked results.</param>
 /// <param name="Facets">Result counts per document, before the document filter is applied.</param>
 /// <param name="TotalMatches">How many chunks matched before Top-K was applied.</param>

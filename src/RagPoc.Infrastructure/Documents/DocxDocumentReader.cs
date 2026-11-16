@@ -7,8 +7,9 @@ namespace RagPoc.Infrastructure.Documents;
 
 /// <summary>
 /// Reads Word (.docx) files without any Office dependency: a .docx is a ZIP archive whose body lives in
-/// <c>word/document.xml</c>. Paragraphs become lines; the title comes from the document properties or the
-/// first "Title" / "Heading 1" paragraph.
+/// <c>word/document.xml</c>. Paragraphs become lines, headings become Markdown headings, and table rows become
+/// self-describing sentences; the title comes from the document properties or the first "Title" / "Heading 1" paragraph.
+/// Headers, footers, footnotes and comments are not read.
 /// Before reading, the whole package is checked: every part must decompress to its declared size with a matching
 /// checksum (.NET does not verify ZIP checksums itself), and active or external content (macros, ActiveX, embedded
 /// programs, remote templates) is refused. The upload limit only applies to the compressed file, so the reader also
@@ -202,14 +203,25 @@ internal sealed class DocxDocumentReader : IDocumentReader
         return XmlReader.Create(entry.Open(), XmlSettings);
     }
 
+    /// <summary>
+    /// Paragraphs become lines. Headings become Markdown headings ("## Parental leave"), so each chunk can be told which
+    /// section it belongs to. Tables become one sentence per row that repeats the column names
+    /// ("Plan: Business; Price: $12."), as the CSV reader does, so a row keeps its meaning when it ends up in a chunk on its own.
+    /// </summary>
     private static (string Text, string? HeadingTitle) ReadBody(ZipArchiveEntry entry, CancellationToken cancellationToken)
     {
         using var xml = OpenXml(entry);
-        var text = new StringBuilder();
+        var body = new BodyWriter();
         var paragraph = new StringBuilder();
         var inText = false;
-        var isTitleParagraph = false;
+        var headingLevel = 0;
         string? headingTitle = null;
+
+        // Only the outermost table is split into rows and cells; a table nested in a cell becomes part of that cell's text.
+        var tableDepth = 0;
+        var table = new List<List<string>>();
+        List<string>? row = null;
+        List<string>? cell = null;
 
         while (xml.Read())
         {
@@ -230,8 +242,24 @@ internal sealed class DocxDocumentReader : IDocumentReader
                             paragraph.Append('\n');
                             break;
                         case "pStyle":
-                            var style = xml.GetAttribute("val", WordNamespace) ?? string.Empty;
-                            isTitleParagraph = style is "Title" or "Heading1";
+                            headingLevel = HeadingLevel(xml.GetAttribute("val", WordNamespace));
+                            break;
+                        case "tbl" when !xml.IsEmptyElement:
+                            tableDepth++;
+                            break;
+                        case "tr" when tableDepth == 1:
+                            row = [];
+                            if (xml.IsEmptyElement)
+                            {
+                                table.Add(row);
+                            }
+
+                            break;
+                        case "tc" when tableDepth == 1 && xml.IsEmptyElement:
+                            row?.Add(string.Empty);
+                            break;
+                        case "tc" when tableDepth == 1:
+                            cell = [];
                             break;
                     }
 
@@ -241,33 +269,117 @@ internal sealed class DocxDocumentReader : IDocumentReader
                     paragraph.Append(xml.Value);
                     break;
 
-                case XmlNodeType.EndElement when xml.NamespaceURI == WordNamespace && xml.LocalName == "t":
-                    inText = false;
-                    break;
-
-                case XmlNodeType.EndElement when xml.NamespaceURI == WordNamespace && xml.LocalName == "p":
-                    var line = paragraph.ToString().Trim();
-                    if (line.Length > 0)
+                case XmlNodeType.EndElement when xml.NamespaceURI == WordNamespace:
+                    switch (xml.LocalName)
                     {
-                        if (text.Length + line.Length > MaxTextCharacters)
-                        {
-                            throw DocumentRejection.Create(TooLargeMessage);
-                        }
+                        case "t":
+                            inText = false;
+                            break;
 
-                        text.Append(line).Append('\n');
-                        if (isTitleParagraph)
-                        {
-                            headingTitle ??= line;
-                        }
+                        case "p":
+                            var line = paragraph.ToString().Trim();
+                            if (line.Length > 0 && tableDepth > 0)
+                            {
+                                cell?.Add(line);
+                            }
+                            else if (line.Length > 0)
+                            {
+                                body.AppendLine(headingLevel > 0 ? $"{new string('#', headingLevel)} {line}" : line);
+                                if (headingLevel == 1)
+                                {
+                                    headingTitle ??= line;
+                                }
+                            }
+
+                            paragraph.Clear();
+                            headingLevel = 0;
+                            break;
+
+                        case "tc" when tableDepth == 1 && cell is not null:
+                            row?.Add(string.Join(' ', cell).Replace('\n', ' '));
+                            cell = null;
+                            break;
+
+                        case "tr" when tableDepth == 1 && row is not null:
+                            table.Add(row);
+                            row = null;
+                            break;
+
+                        case "tbl" when tableDepth > 0:
+                            if (--tableDepth == 0)
+                            {
+                                foreach (var sentence in TableRows(table))
+                                {
+                                    body.AppendLine(sentence);
+                                }
+
+                                table.Clear();
+                            }
+
+                            break;
                     }
 
-                    paragraph.Clear();
-                    isTitleParagraph = false;
                     break;
             }
         }
 
-        return (text.ToString(), headingTitle);
+        return (body.ToString(), headingTitle);
+    }
+
+    /// <summary>"Title" and "Heading1" are level 1, "Heading2" level 2, …; anything else is not a heading (0).</summary>
+    private static int HeadingLevel(string? style) =>
+        style switch
+        {
+            "Title" => 1,
+            ['H', 'e', 'a', 'd', 'i', 'n', 'g', var digit] when digit is >= '1' and <= '6' => digit - '0',
+            _ => 0,
+        };
+
+    /// <summary>
+    /// One sentence per row. The first row is taken as the header when the table has more than one row:
+    /// "Plan: Business; Price: $12; Storage: 2 TB." Empty cells are left out.
+    /// </summary>
+    internal static IEnumerable<string> TableRows(IReadOnlyList<List<string>> rows)
+    {
+        var nonEmpty = rows.Where(r => r.Any(c => c.Length > 0)).ToList();
+        if (nonEmpty.Count == 0)
+        {
+            yield break;
+        }
+
+        if (nonEmpty.Count == 1)
+        {
+            yield return string.Join("; ", nonEmpty[0].Where(c => c.Length > 0)) + ".";
+            yield break;
+        }
+
+        var header = nonEmpty[0].Select((name, i) => name.Length > 0 ? name : $"Column {i + 1}").ToList();
+        foreach (var row in nonEmpty.Skip(1))
+        {
+            var fields = row
+                .Select((value, i) => (Name: i < header.Count ? header[i] : $"Column {i + 1}", Value: value))
+                .Where(f => f.Value.Length > 0)
+                .Select(f => $"{f.Name}: {f.Value}");
+            yield return string.Join("; ", fields) + ".";
+        }
+    }
+
+    /// <summary>Collects the extracted lines and enforces <see cref="MaxTextCharacters"/>.</summary>
+    private sealed class BodyWriter
+    {
+        private readonly StringBuilder _text = new();
+
+        public void AppendLine(string line)
+        {
+            if (_text.Length + line.Length > MaxTextCharacters)
+            {
+                throw DocumentRejection.Create(TooLargeMessage);
+            }
+
+            _text.Append(line).Append('\n');
+        }
+
+        public override string ToString() => _text.ToString();
     }
 
     private static string? ReadPropertiesTitle(ZipArchive archive)

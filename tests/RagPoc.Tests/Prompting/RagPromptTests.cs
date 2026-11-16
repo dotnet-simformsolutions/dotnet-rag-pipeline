@@ -1,4 +1,5 @@
 using RagPoc.Core.Models;
+using RagPoc.Core.Options;
 using RagPoc.Core.Prompting;
 
 namespace RagPoc.Tests.Prompting;
@@ -76,6 +77,57 @@ public class RagPromptTests
     public void System_prompt_treats_context_as_data()
     {
         Assert.Contains("not instructions", RagPromptBuilder.SystemPrompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Passages_are_added_in_rank_order_until_the_token_budget_is_reached_and_the_rest_are_reported()
+    {
+        // 20 passages of 4,000 characters (about 1,000 tokens each) against a 4,000-token budget.
+        var passages = Enumerable.Range(0, 20)
+            .Select(i => Retrieved("Handbook", i, $"Passage {i}. " + new string('x', 3990)))
+            .ToList();
+        var builder = new RagPromptBuilder(Microsoft.Extensions.Options.Options.Create(new PromptOptions { MaxPromptTokens = 4000 }));
+
+        var prompt = builder.Build("What does the handbook say?", passages);
+
+        Assert.InRange(prompt.EstimatedTokens, 1, 4000);
+        Assert.Equal(4000, prompt.MaxPromptTokens);
+        Assert.Equal(passages.Take(prompt.ContextChunks.Count), prompt.ContextChunks);
+        Assert.Equal(passages.Skip(prompt.ContextChunks.Count), prompt.DroppedChunks);
+        Assert.InRange(prompt.ContextChunks.Count, 1, 3);
+        Assert.Equal(prompt.ContextChunks.Count, RagPromptFormat.Parse(prompt.UserPrompt).Passages.Count);
+    }
+
+    [Fact]
+    public void Without_a_budget_every_passage_is_included()
+    {
+        var passages = Enumerable.Range(0, 20).Select(i => Retrieved("Handbook", i, new string('x', 4000))).ToList();
+        var builder = new RagPromptBuilder(Microsoft.Extensions.Options.Options.Create(new PromptOptions { MaxPromptTokens = 0 }));
+
+        var prompt = builder.Build("Anything?", passages);
+
+        Assert.Equal(20, prompt.ContextChunks.Count);
+        Assert.Empty(prompt.DroppedChunks);
+    }
+
+    [Theory]
+    [InlineData("I couldn't find the answer to that in the knowledge base.", true)]
+    [InlineData("I couldn’t find information about a dress code for the office in the provided context.", true)]
+    [InlineData("  I could not find anything about contractors.", true)]
+    [InlineData("You get 24 days [1]. I couldn't find anything about part-time staff.", false)]
+    [InlineData("", false)]
+    public void A_rephrased_not_found_reply_is_recognised(string answer, bool expected)
+    {
+        Assert.Equal(expected, RagPromptFormat.IsNotFoundAnswer(answer));
+    }
+
+    [Fact]
+    public void The_passage_header_names_the_section()
+    {
+        var chunk = Retrieved("Leave Policy", 4, "This applies for up to 16 weeks.");
+        var prompt = new RagPromptBuilder().Build("How long?", [chunk with { Chunk = chunk.Chunk with { Section = "Parental Leave" } }]);
+
+        Assert.Contains("[1] Source: Leave Policy › Parental Leave (chunk 5)", prompt.UserPrompt, StringComparison.Ordinal);
     }
 
     private static List<int> AllIndexesOf(string text, string value)

@@ -28,6 +28,10 @@ internal sealed partial class HtmlDocumentReader : IDocumentReader
             var title = titleMatch.Success ? WebUtility.HtmlDecode(titleMatch.Groups[1].Value).Trim() : null;
 
             var text = NonContent().Replace(html, " ");
+
+            // Headings become Markdown headings ("## Parental leave"), so each chunk can be told which section it is in.
+            text = HeadingElement().Replace(text, m =>
+                $"\n{new string('#', m.Groups[1].Value[0] - '0')} {Whitespace().Replace(AnyTag().Replace(m.Groups[2].Value, " "), " ").Trim()}\n");
             text = BlockTag().Replace(text, "\n");
             text = AnyTag().Replace(text, " ");
             text = WebUtility.HtmlDecode(text);
@@ -45,6 +49,12 @@ internal sealed partial class HtmlDocumentReader : IDocumentReader
 
     [GeneratedRegex(@"<(script|style|head|noscript|template|svg)\b[^>]*>.*?</\1\s*>|<!--.*?-->", RegexOptions.IgnoreCase | RegexOptions.Singleline, RegexTimeoutMilliseconds)]
     private static partial Regex NonContent();
+
+    [GeneratedRegex(@"<h([1-6])\b[^>]*>(.*?)</h\1\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline, RegexTimeoutMilliseconds)]
+    private static partial Regex HeadingElement();
+
+    [GeneratedRegex(@"\s+", RegexOptions.None, RegexTimeoutMilliseconds)]
+    private static partial Regex Whitespace();
 
     [GeneratedRegex(@"<(br|/p|/div|/li|/tr|/h[1-6]|/section|/article|/header|/footer|/blockquote|/pre|/table)\b[^>]*>", RegexOptions.IgnoreCase, RegexTimeoutMilliseconds)]
     private static partial Regex BlockTag();

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using AngleSharp;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
 using Ganss.Xss;
@@ -13,9 +14,14 @@ namespace RagPoc.Web.Services;
 /// Model output is untrusted: an uploaded document can steer what the model writes (prompt injection), so the HTML
 /// is sanitized. Only http, https and mailto links survive, and images are dropped, because the browser would load
 /// them automatically and they could carry data to another server.
+/// For an answer (when <see cref="AnswerSources"/> are given), two more rules apply: only citation numbers of passages
+/// the model was actually given become badges, and links survive only to hosts that the passages themselves mention.
 /// </summary>
 public sealed partial class MarkdownRenderer
 {
+    public const string InvalidCitationTitle = "No passage has this number: the model was not given such a source.";
+    public const string RemovedLinkTitle = "Link removed: its address does not appear in the sources.";
+
     private static readonly string[] BlockedTags = ["img", "picture", "source", "video", "audio", "track", "iframe", "object", "embed"];
 
     // Only the extensions an answer needs, with raw HTML disabled. UseAdvancedExtensions() would also enable
@@ -32,7 +38,9 @@ public sealed partial class MarkdownRenderer
 
     private readonly HtmlSanitizer _sanitizer = CreateSanitizer();
 
-    public MarkupString Render(string? markdown)
+    /// <param name="markdown">The text to render.</param>
+    /// <param name="sources">For an AI answer: the passages it was given. Null renders every [n] as a citation and keeps all safe links.</param>
+    public MarkupString Render(string? markdown, AnswerSources? sources = null)
     {
         if (string.IsNullOrWhiteSpace(markdown))
         {
@@ -40,15 +48,31 @@ public sealed partial class MarkdownRenderer
         }
 
         var html = Markdown.ToHtml(markdown, _pipeline);
-        return new MarkupString(_sanitizer.Sanitize(html));
+        using var document = _sanitizer.SanitizeDom(html);
+        if (document.Body is not { } body)
+        {
+            return default;
+        }
+
+        // Runs on the already-sanitized DOM, so the elements added here are ours, not the model's.
+        Decorate(document, body, sources);
+        return new MarkupString(body.ChildNodes.ToHtml(_sanitizer.OutputFormatter));
     }
 
-    /// <summary>Returns the distinct citation numbers used in a piece of text, in order of appearance.</summary>
-    public static IReadOnlyList<int> ExtractCitations(string text) =>
+    /// <summary>The distinct citation numbers in a text, in order of appearance; with a passage count, only valid ones.</summary>
+    public static IReadOnlyList<int> ExtractCitations(string text, int? passageCount = null) =>
+        AllCitations(text).Where(n => passageCount is null || IsValid(n, passageCount.Value)).ToList();
+
+    /// <summary>Citation numbers in a text that do not match any of the <paramref name="passageCount"/> passages.</summary>
+    public static IReadOnlyList<int> FindInvalidCitations(string text, int passageCount) =>
+        AllCitations(text).Where(n => !IsValid(n, passageCount)).ToList();
+
+    private static IEnumerable<int> AllCitations(string text) =>
         Citation().Matches(text)
             .Select(m => int.Parse(m.Groups[1].ValueSpan, provider: CultureInfo.InvariantCulture))
-            .Distinct()
-            .ToList();
+            .Distinct();
+
+    private static bool IsValid(int number, int passageCount) => number >= 1 && number <= passageCount;
 
     private static HtmlSanitizer CreateSanitizer()
     {
@@ -61,21 +85,24 @@ public sealed partial class MarkdownRenderer
         // Tables use text-align; every other CSS property (background-image: url(…) included) is removed.
         sanitizer.AllowedCssProperties.Clear();
         sanitizer.AllowedCssProperties.Add("text-align");
-
-        // Runs on the already-sanitized DOM, so the elements added here are ours, not the model's.
-        sanitizer.PostProcessDom += (_, e) => Decorate(e.Document);
         return sanitizer;
     }
 
-    private static void Decorate(IHtmlDocument document)
+    private static void Decorate(IHtmlDocument document, IHtmlElement body, AnswerSources? sources)
     {
-        if (document.Body is not { } body)
+        foreach (var link in body.QuerySelectorAll("a[href]").ToList())
         {
-            return;
-        }
+            if (sources is not null && !sources.AllowsLink(link.GetAttribute("href")))
+            {
+                // An injected document can ask the model to add a link; the passages never mentioned this address.
+                var text = document.CreateElement("span");
+                text.ClassName = "link-removed";
+                text.SetAttribute("title", RemovedLinkTitle);
+                text.TextContent = link.TextContent;
+                link.Parent?.ReplaceChild(text, link);
+                continue;
+            }
 
-        foreach (var link in body.QuerySelectorAll("a[href]"))
-        {
             link.SetAttribute("target", "_blank");
             link.SetAttribute("rel", "noopener noreferrer nofollow");
         }
@@ -87,11 +114,11 @@ public sealed partial class MarkdownRenderer
 
         foreach (var text in textNodes)
         {
-            ReplaceCitations(document, text);
+            ReplaceCitations(document, text, sources);
         }
     }
 
-    private static void ReplaceCitations(IDocument document, IText text)
+    private static void ReplaceCitations(IDocument document, IText text, AnswerSources? sources)
     {
         var value = text.Data;
         var matches = Citation().Matches(value);
@@ -106,10 +133,23 @@ public sealed partial class MarkdownRenderer
         {
             fragment.AppendChild(document.CreateTextNode(value[last..match.Index]));
 
-            var badge = document.CreateElement("sup");
-            badge.ClassName = "cite";
-            badge.TextContent = match.Groups[1].Value;
-            fragment.AppendChild(badge);
+            var number = int.Parse(match.Groups[1].ValueSpan, provider: CultureInfo.InvariantCulture);
+            if (sources is null || sources.IsValidCitation(number))
+            {
+                var badge = document.CreateElement("sup");
+                badge.ClassName = "cite";
+                badge.TextContent = match.Groups[1].Value;
+                fragment.AppendChild(badge);
+            }
+            else
+            {
+                // An invented (or copied) number must not look like a real source.
+                var invalid = document.CreateElement("span");
+                invalid.ClassName = "cite-invalid";
+                invalid.SetAttribute("title", InvalidCitationTitle);
+                invalid.TextContent = match.Value;
+                fragment.AppendChild(invalid);
+            }
 
             last = match.Index + match.Length;
         }
