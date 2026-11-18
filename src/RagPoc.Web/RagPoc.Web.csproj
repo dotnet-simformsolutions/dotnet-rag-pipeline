@@ -4,6 +4,8 @@
 
   <PropertyGroup>
     <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+    <!-- Secrets (e.g. AI:Anthropic:ApiKey) live outside the repository: dotnet user-secrets set "AI:Anthropic:ApiKey" "…" -->
+    <UserSecretsId>ragpoc-web-5f0c7d2e-8a41-4b6e-9d3a-2c1f7e64b0a9</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,7 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Markdig" Version="1.4.0" />
+    <PackageReference Include="HtmlSanitizer" />
+    <PackageReference Include="Markdig" />
   </ItemGroup>
 
 </Project>

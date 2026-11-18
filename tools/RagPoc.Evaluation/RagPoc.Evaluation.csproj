@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    RagPoc.Evaluation: runs the golden question set (cases.json) through the app's own services and configuration
+    (src/RagPoc.Web/appsettings.json) and writes a results table to docs/evaluation, so runs can be compared over time.
+    See "Evaluation" in the README for how to run it.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RagPoc.Web\RagPoc.Web.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="cases.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RagPoc.Tests" />
+  </ItemGroup>
+
+</Project>

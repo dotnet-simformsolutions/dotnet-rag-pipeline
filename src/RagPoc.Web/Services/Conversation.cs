@@ -29,7 +29,14 @@ public sealed class ConversationTurn(string question, IReadOnlySet<Guid>? docume
 
     public SearchResponse? Search { get; set; }
 
+    /// <summary>The passages given to the model and the prompt; set once retrieval has finished.</summary>
+    public AnswerPreparation? Preparation { get; set; }
+
+    /// <summary>Citation numbers in the answer that match a passage the model was given.</summary>
     public IReadOnlyList<int> Citations { get; set; } = [];
+
+    /// <summary>Citation numbers in the answer that match no passage (invented, or copied from a document).</summary>
+    public IReadOnlyList<int> InvalidCitations { get; set; } = [];
 
     public string? Error { get; set; }
 
@@ -38,7 +45,10 @@ public sealed class ConversationTurn(string question, IReadOnlySet<Guid>? docume
     public bool IsRunning => Status is TurnStatus.Searching or TurnStatus.Answering;
 }
 
-/// <summary>The Ask AI chat of one browser tab (scoped to the Blazor circuit).</summary>
+/// <summary>
+/// The Ask AI chat of one browser tab (scoped to the Blazor circuit). Each question is answered on its own: retrieval
+/// and the prompt use only that question, not the earlier turns, so a follow-up must name its subject again.
+/// </summary>
 public sealed class AssistantConversation
 {
     private readonly List<ConversationTurn> _turns = [];

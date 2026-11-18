@@ -49,16 +49,29 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
                 $"\"{Path.GetExtension(fileName)}\" files are not supported. Use one of: {string.Join(", ", SupportedExtensions)}.");
         }
 
-        if (content.CanSeek)
+        // The whole file is needed in memory: the integrity checks look at its end as well as its start, and ZIP (.docx)
+        // and PDF parsing need random access, which browser upload streams don't offer. Callers cap the size.
+        var buffer = content as MemoryStream;
+        if (buffer is null || !buffer.TryGetBuffer(out _))
         {
-            return await ExtractAsync(reader, content, fileName, cancellationToken);
+            buffer = new MemoryStream();
+            await content.CopyToAsync(buffer, cancellationToken);
+            buffer.Position = 0;
         }
 
-        // ZIP (.docx) and PDF parsing need random access; browser upload streams are forward-only.
-        await using var buffer = new MemoryStream();
-        await content.CopyToAsync(buffer, cancellationToken);
-        buffer.Position = 0;
-        return await ExtractAsync(reader, buffer, fileName, cancellationToken);
+        try
+        {
+            buffer.TryGetBuffer(out var bytes);
+            DocumentIntegrity.Validate(Path.GetExtension(fileName), bytes.AsSpan((int)buffer.Position));
+            return await ExtractAsync(reader, buffer, fileName, cancellationToken);
+        }
+        finally
+        {
+            if (!ReferenceEquals(buffer, content))
+            {
+                await buffer.DisposeAsync();
+            }
+        }
     }
 
     private static async Task<ExtractedDocument> ExtractAsync(IDocumentReader reader, Stream stream, string fileName, CancellationToken cancellationToken)
@@ -73,9 +86,31 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
                 : "The file does not contain any text.");
         }
 
-        var title = result.Title ?? MarkdownHeading(text) ?? TitleFromFileName(fileName);
+        var title = CleanTitle(result.Title) ?? MarkdownHeading(text) ?? TitleFromFileName(fileName);
         return new ExtractedDocument(title, text, reader.Format, result.PageCount);
     }
+
+    /// <summary>
+    /// Titles from file metadata (PDF info, Word properties) are set by whoever made the file and are shown in the UI
+    /// and the prompt, so they are cut to one short line with no control characters.
+    /// </summary>
+    private static string? CleanTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        var cleaned = RepeatedSpaces().Replace(ControlCharacters().Replace(LineBreaks().Replace(title, " "), string.Empty), " ").Trim();
+        return cleaned.Length switch
+        {
+            0 => null,
+            > MaxTitleLength => cleaned[..MaxTitleLength].TrimEnd() + "…",
+            _ => cleaned,
+        };
+    }
+
+    private const int MaxTitleLength = 200;
 
     /// <summary>Removes control characters and runs of spaces, then applies the standard ingestion normalisation.</summary>
     private static string Clean(string text)
@@ -115,4 +150,7 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
 
     [GeneratedRegex(@"[\s_\-]+")]
     private static partial Regex FileNameSeparators();
+
+    [GeneratedRegex(@"[\r\n\t]+")]
+    private static partial Regex LineBreaks();
 }

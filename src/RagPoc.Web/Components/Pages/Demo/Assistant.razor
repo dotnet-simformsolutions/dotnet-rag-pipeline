@@ -4,6 +4,7 @@
 @inject NavigationManager Navigation
 @inject AiProviderInfo Providers
 @inject IJSRuntime JS
+@inject UsageLimiter Limits
 
 <PageTitle>Ask AI · Knowledge Hub</PageTitle>
 
@@ -16,6 +17,7 @@
             <p class="hero-lead">
                 Answers come only from your library, with numbered citations you can open.
                 If the documents don't contain the answer, the assistant says so instead of guessing.
+                Each question is answered on its own, so name the subject again in a follow-up.
             </p>
             <div class="example-grid">
                 @foreach (var example in Examples)
@@ -63,7 +65,8 @@
             }
         </select>
         <input id="assistant-input" class="input input-lg composer-input" @bind="question" @bind:event="oninput"
-               placeholder="Ask a question about your documents…" autocomplete="off" disabled="@IsRunning" />
+               placeholder="Ask a question about your documents…" autocomplete="off" disabled="@IsRunning"
+               maxlength="@Limits.Options.MaxQuestionLength" />
         <button class="btn btn-primary btn-lg" type="submit" disabled="@(IsRunning || string.IsNullOrWhiteSpace(question))">
             <Icon Name="send" /> Ask
         </button>

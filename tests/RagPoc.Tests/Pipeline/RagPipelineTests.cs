@@ -29,19 +29,18 @@ public class RagPipelineTests
         If a laptop is lost or stolen, report it to the IT service desk within 1 hour.
         """;
 
-    private readonly InMemoryVectorStore _vectorStore = new();
-    private readonly InMemoryKeywordIndex _keywordIndex = new();
-    private readonly InMemoryDocumentStore _documentStore = new();
-    private readonly LocalHashingEmbeddingGenerator _embeddings = new();
+    private readonly InMemoryVectorStore _vectorStore;
+    private readonly InMemoryDocumentStore _documentStore;
     private readonly DocumentIngestionService _ingestion;
     private readonly RagPipeline _pipeline;
 
     public RagPipelineTests()
     {
-        var chunkers = new TextChunkerFactory([new FixedSizeChunker(), new SentenceChunker()]);
-        _ingestion = new DocumentIngestionService(
-            chunkers, _embeddings, _vectorStore, _keywordIndex, _documentStore, NullLogger<DocumentIngestionService>.Instance);
-        _pipeline = new RagPipeline(_embeddings, _vectorStore, new RagPromptBuilder(), new OfflineExtractiveChatClient());
+        var rag = new TestRag();
+        _vectorStore = rag.Vectors;
+        _documentStore = rag.Documents;
+        _ingestion = rag.Ingestion;
+        _pipeline = rag.Pipeline;
     }
 
     private async Task IngestSamplesAsync()

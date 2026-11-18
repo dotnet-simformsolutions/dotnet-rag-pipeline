@@ -6,6 +6,8 @@
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject AiProviderInfo Providers
+@inject UsageLimiter Limits
+@inject ILogger<Search> Logger
 
 <PageTitle>@(IsIdle ? "Knowledge Hub · Search your documents" : $"{Q} · Knowledge Hub")</PageTitle>
 
@@ -28,7 +30,7 @@
         <Icon Name="search" Size="20" Class="searchbox-icon" />
         <input id="demo-search" type="search" class="searchbox-input" @bind="query" @bind:event="oninput" @bind:after="OnQueryTypedAsync"
                placeholder="@(scopeDocument is null ? "Search your documents…" : $"Search in {scopeDocument.Title}…")"
-               autocomplete="off" spellcheck="false" aria-label="Search" />
+               autocomplete="off" spellcheck="false" aria-label="Search" maxlength="@Limits.Options.MaxQuestionLength" />
         @if (query.Length > 0)
         {
             <button type="button" class="searchbox-clear" @onclick="ClearAsync" aria-label="Clear search"><Icon Name="x" Size="16" /></button>
@@ -343,9 +345,21 @@ else if (response is not null)
             return;
         }
 
+        // The query comes from the URL too, so the input's maxlength is not enough.
+        if (Limits.IsTooLong(Q) || !Limits.TryStartSearch())
+        {
+            error = Limits.IsTooLong(Q) ? Limits.QuestionTooLongMessage : UsageLimiter.TooManySearchesMessage;
+            response = null;
+            lastSearchKey = null;
+            answerAfterSearch = false;
+            return;
+        }
+
+        SearchResponse? result = null;
+        string? failure = null;
         try
         {
-            response = await SearchService.SearchAsync(new SearchRequest(Q!)
+            result = await SearchService.SearchAsync(new SearchRequest(Q!)
             {
                 Mode = mode,
                 TopK = topK,
@@ -353,12 +367,21 @@ else if (response is not null)
                 AutoCorrect = Exact != true,
             });
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex)
         {
-            // Only reachable with a remote embedding provider (e.g. Ollama not running).
-            error = ex.Message;
-            response = null;
+            // UI boundary: e.g. the embedding provider is down, or its vectors don't match the index.
+            failure = UiErrors.Embedding(Logger, ex, "Search", Providers);
         }
+
+        // Search as you type: a newer search may have started while this one waited for the embedding provider, and
+        // may even have finished first. Only the latest search may show its results.
+        if (key != lastSearchKey)
+        {
+            return;
+        }
+
+        response = result;
+        error = failure;
 
         if (answerAfterSearch)
         {

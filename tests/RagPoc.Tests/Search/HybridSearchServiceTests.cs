@@ -35,18 +35,16 @@ public class HybridSearchServiceTests
         If a laptop is lost or stolen, report it to the IT service desk within 1 hour.
         """;
 
-    private readonly InMemoryDocumentStore _documents = new();
+    private readonly InMemoryDocumentStore _documents;
     private readonly HybridSearchService _search;
     private readonly DocumentIngestionService _ingestion;
 
     public HybridSearchServiceTests()
     {
-        var embeddings = new LocalHashingEmbeddingGenerator();
-        var vectors = new InMemoryVectorStore();
-        var keywords = new InMemoryKeywordIndex();
-        var chunkers = new TextChunkerFactory([new FixedSizeChunker(), new SentenceChunker()]);
-        _ingestion = new DocumentIngestionService(chunkers, embeddings, vectors, keywords, _documents, NullLogger<DocumentIngestionService>.Instance);
-        _search = new HybridSearchService(embeddings, vectors, keywords, Microsoft.Extensions.Options.Options.Create(new SearchOptions()));
+        var rag = new TestRag();
+        _documents = rag.Documents;
+        _ingestion = rag.Ingestion;
+        _search = rag.Search;
     }
 
     private async Task IngestAsync()
@@ -109,15 +107,44 @@ public class HybridSearchServiceTests
     }
 
     [Fact]
-    public async Task Misspelled_words_are_corrected_and_the_original_is_reported()
+    public async Task A_misspelled_query_that_finds_nothing_is_corrected_and_the_original_is_reported()
     {
         await IngestAsync();
 
+        var response = await _search.SearchAsync(new SearchRequest("parentel"));
+
+        Assert.Equal("parentel", response.CorrectedFrom);
+        Assert.Equal("parental", response.Parsed.Raw);
+        Assert.Contains("parental", response.Hits[0].Chunk.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_query_that_already_finds_passages_is_not_rewritten_only_a_correction_is_suggested()
+    {
+        await IngestAsync();
+
+        // "leave" matches as typed, so the unknown word is not silently replaced.
         var response = await _search.SearchAsync(new SearchRequest("parentel leave"));
 
-        Assert.Equal("parentel leave", response.CorrectedFrom);
-        Assert.Equal("parental leave", response.Parsed.Raw);
-        Assert.Contains("parental", response.Hits[0].Chunk.Text, StringComparison.Ordinal);
+        Assert.Null(response.CorrectedFrom);
+        Assert.Equal("parentel leave", response.Parsed.Raw);
+        Assert.Equal("parental leave", response.Suggestion);
+        Assert.NotEmpty(response.Hits);
+    }
+
+    [Fact]
+    public async Task A_rare_word_is_not_turned_into_a_frequent_one_when_the_query_has_results()
+    {
+        await IngestAsync();
+        var chunking = new ChunkingOptions { Strategy = ChunkingStrategy.Sentence, ChunkSize = 200, ChunkOverlap = 0 };
+        await _ingestion.IngestAsync(new IngestionRequest("Working Time",
+            "Employees work their contracted hours. Overtime is paid at 150%.", "test", chunking));
+
+        var response = await _search.SearchAsync(new SearchRequest("Are contractors paid overtime?"));
+
+        Assert.Null(response.CorrectedFrom);
+        Assert.Equal("Are contractors paid overtime?", response.Parsed.Raw);
+        Assert.Equal("Are contracted paid overtime?", response.Suggestion);
     }
 
     [Fact]
@@ -125,10 +152,35 @@ public class HybridSearchServiceTests
     {
         await IngestAsync();
 
-        var response = await _search.SearchAsync(new SearchRequest("parentel leave") { AutoCorrect = false });
+        var response = await _search.SearchAsync(new SearchRequest("parentel") { AutoCorrect = false });
 
         Assert.Null(response.CorrectedFrom);
-        Assert.Equal("parental leave", response.Suggestion);
+        Assert.Empty(response.Hits);
+        Assert.Equal("parental", response.Suggestion);
+    }
+
+    [Fact]
+    public async Task Document_scoped_semantic_search_is_not_crowded_out_by_better_matches_elsewhere()
+    {
+        // 60 documents that match the query better than the target, more than the 50-vector candidate pool.
+        var chunking = new ChunkingOptions { Strategy = ChunkingStrategy.Sentence, ChunkSize = 200, ChunkOverlap = 0 };
+        for (var i = 0; i < 60; i++)
+        {
+            await _ingestion.IngestAsync(new IngestionRequest($"Distractor {i}",
+                $"Annual leave allowance for team {i}: annual leave allowance details.", "test", chunking));
+        }
+
+        var target = await _ingestion.IngestAsync(new IngestionRequest("Target",
+            "The leave allowance can be discussed with your manager at any time.", "test", chunking));
+
+        var response = await _search.SearchAsync(new SearchRequest("annual leave allowance")
+        {
+            Mode = SearchMode.Semantic,
+            DocumentIds = new HashSet<Guid> { target.Document.Id },
+        });
+
+        var hit = Assert.Single(response.Hits);
+        Assert.Equal(target.Document.Id, hit.Chunk.DocumentId);
     }
 
     [Fact]

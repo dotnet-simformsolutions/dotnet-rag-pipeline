@@ -7,5 +7,19 @@ obj/
 *.suo
 TestResults/
 
+# Secrets and keys: never commit these (API keys belong in user-secrets or environment variables)
+.env
+*.env.local
+*.pfx
+*.p12
+*.pem
+*.key
+
 # Local installers and reference material
 Ollama Setup/
+
+# Sourcebook (on its own branch) build output and local data, so they stay hidden on every branch
+node_modules/
+sourcebook/web/dist/
+sourcebook/web/coverage/
+sourcebook/**/data/

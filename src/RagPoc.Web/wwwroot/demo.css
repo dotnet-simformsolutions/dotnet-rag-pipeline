@@ -608,6 +608,17 @@ mark.hit {
 .source-body { display: flex; flex-direction: column; min-width: 0; gap: .15rem; }
 .source-title { font-size: .82rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-snippet { font-size: .78rem; color: var(--text-muted); line-height: 1.45; }
+.answer-warning, .upload-warning {
+    display: flex;
+    gap: .4rem;
+    align-items: baseline;
+    margin: .6rem 0 0;
+    padding: .45rem .65rem;
+    border-radius: 8px;
+    background: var(--warning-soft);
+    color: var(--warning);
+    font-size: .82rem;
+}
 .answer-foot { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid var(--border); font-size: .78rem; color: var(--text-subtle); }
 .answer-foot span { display: block; margin-top: .15rem; }
 

@@ -20,10 +20,12 @@ namespace RagPoc.Core.Search;
 /// </list>
 /// <code>score = 1/(k + keyword rank) + 1/(k + vector rank) + (2 · coverage + phrase) / (k + 1)</code>
 /// Each signal is worth at most what a rank-1 position is worth (coverage twice that), so no single ranking dominates.
-/// Quoted phrases are required, <c>-words</c> are excluded, and misspelled words are corrected from the index vocabulary.
+/// Quoted phrases are required, <c>-words</c> are excluded, and when the query as typed finds nothing, misspelled words
+/// are corrected from the index vocabulary.
 /// </summary>
 public sealed class HybridSearchService(
     IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
+    IEmbeddingInputFormatter inputFormatter,
     IVectorStore vectorStore,
     IKeywordIndex keywordIndex,
     IOptions<SearchOptions> options) : IHybridSearchService
@@ -43,17 +45,26 @@ public sealed class HybridSearchService(
             return SearchResponse.Empty(request.Query, request.Mode);
         }
 
-        // 1. Spelling: a word that occurs nowhere in the knowledge base can never match, so correct it from the vocabulary.
+        var result = await RunAsync(query, request, settings, topK, cancellationToken);
+
+        // Spelling: a word that occurs nowhere in the knowledge base can never match a keyword. The corrected query only
+        // replaces the query as typed when that found nothing; otherwise it is merely suggested. A word missing from the
+        // index is often not a typo at all: "contractors" is a different question from "contracted", not a misspelling of it.
         string? correctedFrom = null;
         string? suggestion = null;
         var corrections = FindCorrections(query);
         if (corrections.Count > 0)
         {
             var corrected = query.ApplyCorrections(corrections);
-            if (request.AutoCorrect)
+            var correctedResult = request.AutoCorrect && result.Hits.Count == 0
+                ? await RunAsync(SearchQuery.Parse(corrected), request, settings, topK, cancellationToken)
+                : null;
+
+            if (correctedResult is { Hits.Count: > 0 })
             {
                 correctedFrom = query.Raw;
                 query = SearchQuery.Parse(corrected);
+                result = correctedResult;
             }
             else
             {
@@ -61,22 +72,41 @@ public sealed class HybridSearchService(
             }
         }
 
-        // 2. Keyword retrieval (every chunk that contains at least one query word).
+        return new SearchResponse(
+            request.Query, query, correctedFrom, suggestion, request.Mode, result.Hits, result.Facets, result.TotalMatches,
+            Math.Max(keywordIndex.Count, vectorStore.Count), result.QueryVector, stopwatch.Elapsed);
+    }
+
+    /// <summary>Retrieves, scores and ranks the passages for one query.</summary>
+    private async Task<RunResult> RunAsync(
+        SearchQuery query, SearchRequest request, SearchOptions settings, int topK, CancellationToken cancellationToken)
+    {
+        // 1. Keyword retrieval (every chunk that contains at least one query word).
         var keywordHits = request.Mode == SearchMode.Semantic
             ? []
             : await keywordIndex.SearchAsync(query.Terms, int.MaxValue, cancellationToken);
 
-        // 3. Vector retrieval.
+        // 2. Vector retrieval.
         var queryVector = ReadOnlyMemory<float>.Empty;
         IReadOnlyList<VectorSearchHit> vectorHits = [];
         if (request.Mode != SearchMode.Keyword && vectorStore.Count > 0)
         {
-            queryVector = await embeddingGenerator.GenerateVectorAsync(query.Text, cancellationToken: cancellationToken);
-            vectorHits = await vectorStore.SearchAsync(queryVector, Math.Max(settings.CandidatePoolSize, topK), cancellationToken);
+            queryVector = await embeddingGenerator.GenerateVectorAsync(inputFormatter.FormatQuery(query.Text), cancellationToken: cancellationToken);
+            var poolSize = Math.Max(settings.CandidatePoolSize, topK);
+            vectorHits = await vectorStore.SearchAsync(queryVector, poolSize, documentIds: null, cancellationToken);
+
+            if (request.DocumentIds is { Count: > 0 } scope)
+            {
+                // The global pool feeds the facets (result counts for every document). The selected documents also get a
+                // pool of their own: filtered after a global top-N, their semantic matches would be lost as soon as
+                // enough chunks in other documents scored higher.
+                var scoped = await vectorStore.SearchAsync(queryVector, poolSize, scope, cancellationToken);
+                vectorHits = [.. vectorHits.UnionBy(scoped, hit => hit.Chunk.Id)];
+            }
         }
 
-        // 4. Merge both candidate lists, apply the query operators, and score every survivor.
-        var matcher = QueryMatcher.Create(query);
+        // 3. Merge both candidate lists, apply the query operators, and score every survivor.
+        var matcher = QueryMatcher.Create(query, keywordIndex.GetTerms);
         var candidates = new Dictionary<Guid, Candidate>();
         foreach (var hit in keywordHits)
         {
@@ -118,7 +148,7 @@ public sealed class HybridSearchService(
             .ThenBy(c => c.Chunk.Index)
             .ToList();
 
-        // 5. Facets use the global cut-off; results use the cut-off within the selected documents.
+        // 4. Facets use the global cut-off; results use the cut-off within the selected documents.
         var facets = ApplyCutoff(ranked, settings.RelativeCutoff)
             .GroupBy(c => (c.Chunk.DocumentId, c.Chunk.DocumentTitle))
             .Select(g => new DocumentFacet(g.Key.DocumentId, g.Key.DocumentTitle, g.Count()))
@@ -129,17 +159,19 @@ public sealed class HybridSearchService(
         var inScope = request.DocumentIds is { Count: > 0 } ids ? ranked.Where(c => ids.Contains(c.Chunk.DocumentId)).ToList() : ranked;
         var matches = ApplyCutoff(inScope, settings.RelativeCutoff);
 
+        // Highlights only for the passages returned: finding them means tokenising the whole text, too costly for every candidate.
         var hits = matches
             .Take(topK)
             .Select((c, index) => new SearchHit(
                 c.Chunk, index + 1, c.Relevance, c.KeywordScore, c.KeywordRank, c.SemanticScore, c.SemanticRank,
-                c.MatchedTerms, c.ExactPhrase, c.Highlights))
+                c.MatchedTerms, c.ExactPhrase, matcher.Highlight(c.Chunk.Text)))
             .ToList();
 
-        return new SearchResponse(
-            request.Query, query, correctedFrom, suggestion, request.Mode, hits, facets, matches.Count,
-            Math.Max(keywordIndex.Count, vectorStore.Count), queryVector, stopwatch.Elapsed);
+        return new RunResult(hits, facets, matches.Count, queryVector);
     }
+
+    private sealed record RunResult(
+        IReadOnlyList<SearchHit> Hits, IReadOnlyList<DocumentFacet> Facets, int TotalMatches, ReadOnlyMemory<float> QueryVector);
 
     private Dictionary<string, string> FindCorrections(SearchQuery query)
     {
@@ -221,45 +253,60 @@ public sealed class HybridSearchService(
         }
     }
 
-    /// <summary>Applies the query operators to a candidate and records which words and phrases it matched.</summary>
+    /// <summary>
+    /// Applies the query operators to a candidate and records which words and phrases it matched. A chunk's words come
+    /// from the keyword index, where they were stored at indexing time, so a query does not tokenise every candidate again.
+    /// </summary>
     private sealed class QueryMatcher
     {
         private readonly SearchQuery _query;
+        private readonly Func<Guid, IReadOnlySet<string>?> _indexedTerms;
         private readonly HashSet<string> _terms;
-        private readonly List<Regex> _requiredPhrases;
+        private readonly List<(Regex Pattern, IReadOnlyList<string> Terms)> _requiredPhrases;
         private readonly Regex? _wholeQueryPhrase;
+        private readonly List<Regex> _highlightPhrases;
 
-        private QueryMatcher(SearchQuery query)
+        private QueryMatcher(SearchQuery query, Func<Guid, IReadOnlySet<string>?> indexedTerms)
         {
             _query = query;
+            _indexedTerms = indexedTerms;
             _terms = query.Terms.ToHashSet(StringComparer.Ordinal);
-            _requiredPhrases = query.Phrases.Select(TextHighlighter.BuildPhrasePattern).ToList();
+            _requiredPhrases = query.Phrases.Select(p => (TextHighlighter.BuildPhrasePattern(p), TextTokenizer.Tokenize(p))).ToList();
 
             // Without quotes, a passage that contains the whole query word for word still deserves a boost.
             _wholeQueryPhrase = query.Phrases.Count == 0 && query.Terms.Count >= 2 ? TextHighlighter.BuildPhrasePattern(query.Text) : null;
+            _highlightPhrases = _requiredPhrases.Select(p => p.Pattern).ToList();
+            if (_wholeQueryPhrase is not null)
+            {
+                _highlightPhrases.Add(_wholeQueryPhrase);
+            }
         }
 
         public bool HasPhrase => _requiredPhrases.Count > 0 || _wholeQueryPhrase is not null;
 
-        public static QueryMatcher Create(SearchQuery query) => new(query);
+        public static QueryMatcher Create(SearchQuery query, Func<Guid, IReadOnlySet<string>?> indexedTerms) => new(query, indexedTerms);
 
         public bool Accepts(Candidate candidate)
         {
             var text = candidate.Chunk.Text;
-            var chunkTerms = TextTokenizer.Tokenize(text).ToHashSet(StringComparer.Ordinal);
+            var chunkTerms = _indexedTerms(candidate.Chunk.Id) ?? TextTokenizer.Tokenize(text).ToHashSet(StringComparer.Ordinal);
 
-            if (_query.ExcludedTerms.Any(chunkTerms.Contains) || !_requiredPhrases.All(p => p.IsMatch(text)))
+            // A phrase pattern only matches whole words, so a phrase can only occur where all of its terms do: the
+            // (cheap) term check runs first, and the regex only where it can succeed.
+            if (_query.ExcludedTerms.Any(chunkTerms.Contains)
+                || !_requiredPhrases.All(p => p.Terms.All(chunkTerms.Contains) && p.Pattern.IsMatch(text)))
             {
                 return false;
             }
 
             candidate.MatchedTerms = _query.Terms.Where(chunkTerms.Contains).ToList();
-            candidate.ExactPhrase = _requiredPhrases.Count > 0 || (_wholeQueryPhrase?.IsMatch(text) ?? false);
-
-            var phrases = _wholeQueryPhrase is null ? _requiredPhrases : [.. _requiredPhrases, _wholeQueryPhrase];
-            candidate.Highlights = TextHighlighter.FindMatches(text, _terms, phrases);
+            candidate.ExactPhrase = _requiredPhrases.Count > 0
+                || (_wholeQueryPhrase is not null && candidate.MatchedTerms.Count == _query.Terms.Count && _wholeQueryPhrase.IsMatch(text));
             return true;
         }
+
+        /// <summary>Where the query's words and phrases occur in a passage, for highlighting.</summary>
+        public IReadOnlyList<TextRange> Highlight(string text) => TextHighlighter.FindMatches(text, _terms, _highlightPhrases);
     }
 
     private sealed class Candidate(DocumentChunk chunk)
@@ -272,7 +319,6 @@ public sealed class HybridSearchService(
         public int? SemanticRank { get; set; }
         public List<string> MatchedTerms { get; set; } = [];
         public bool ExactPhrase { get; set; }
-        public IReadOnlyList<TextRange> Highlights { get; set; } = [];
         public float Relevance { get; set; }
     }
 }

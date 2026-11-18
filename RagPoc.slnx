@@ -7,4 +7,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/RagPoc.Tests/RagPoc.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/RagPoc.Evaluation/RagPoc.Evaluation.csproj" />
+  </Folder>
 </Solution>

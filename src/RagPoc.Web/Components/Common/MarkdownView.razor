@@ -1,8 +1,11 @@
 @inject MarkdownRenderer Renderer
 
-<div class="md @Class">@Renderer.Render(Markdown)</div>
+<div class="md @Class">@Renderer.Render(Markdown, Sources)</div>
 
 @code {
     [Parameter] public string? Markdown { get; set; }
     [Parameter] public string? Class { get; set; }
+
+    /// <summary>For an AI answer: the passages it was given, so invalid citations and foreign links are flagged.</summary>
+    [Parameter] public AnswerSources? Sources { get; set; }
 }
