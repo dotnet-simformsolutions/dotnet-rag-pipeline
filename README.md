@@ -183,7 +183,9 @@ What the pipeline guarantees around the model:
   small for the instructions, the longest allowed question and a passage.
 - **Each passage keeps its subject.** Chunks remember the headings they sit under ("Parental Leave"); the heading is
   embedded with the chunk and shown in the prompt. Word and HTML headings count too, and Word table rows become
-  `Column: value;` sentences.
+  `Column: value;` sentences. Headings are read as Markdown reads them: a `#` comment inside a code block is code, not a
+  heading, `## C#` stays "C#", and underlined headings count. A chunk is labelled by its own text, not by the overlap it
+  repeats from the previous section.
 - **Citations are checked.** Only numbers of passages the model was given become citation badges. A number that
   matches no passage is shown struck through with a warning, and an answer with no citation at all is flagged.
 - **Duplicates take one slot.** A passage that repeats an earlier one word for word (the same document uploaded twice
@@ -250,16 +252,18 @@ Every check runs on the server. Nothing the browser reports (file size, type) is
 | Check | Rule |
 |---|---|
 | File type | `.pdf`, `.docx`, `.md`, `.markdown`, `.txt`, `.log`, `.html`, `.htm`, `.csv` |
-| Content matches the type | A PDF must start with the PDF header and a `.docx` with a ZIP header. Text formats must be valid UTF-8 (or UTF-16 with a byte-order mark) with no binary data anywhere in the file. A renamed `.exe` is rejected. |
-| Nothing appended | Data after a PDF's final `%%EOF`, or after the end of a `.docx` archive (including an archive comment), is rejected. This is a common way to hide a second file inside an innocent-looking one. |
+| Content matches the type | A PDF must start with the PDF header and a `.docx` with a ZIP header. Text formats must be valid UTF-8 (or UTF-16 with a byte-order mark; UTF-32 is refused) with no binary data anywhere in the file: no NUL or control characters other than tab, line breaks, form feed, ESC and SUB, checked after decoding for UTF-16. A renamed `.exe` is rejected. |
+| Nothing appended | Data after a PDF's final `%%EOF`, or after the end of a `.docx` archive (including an archive comment), is rejected. A PDF's final index must belong to its last section, so data appended after the real end and closed with a copied `startxref … %%EOF` is caught too. A `.docx`'s parts must fill the archive up to its index, with no gaps for a hidden file. This is a common way to hide a second file inside an innocent-looking one. Byte checks can't rule out a file built to be valid in two formats at once, with the second file inside a PDF stream; only the extracted text is kept and the uploaded file is discarded. |
 | Not damaged | PDFs are parsed strictly, with no repair, and their internal index must point to the right place. Every part of a `.docx` must decompress to its declared size and match its CRC-32 checksum. Duplicate or missing parts are rejected. Truncated files are rejected. |
-| No active content | PDFs: encryption, JavaScript, actions that launch programs or submit data, embedded files, file-attachment and media annotations, and XFA forms are rejected. Word: macros (also in a renamed `.docm`), ActiveX, embedded OLE programs, and external content such as remote templates are rejected. Ordinary web hyperlinks are allowed. |
+| No active content | PDFs: every object in the file is checked, not only the catalog and annotations. Encryption, JavaScript anywhere, automatic actions (`/AA`, on the document, pages or fields), actions that launch programs, open other files (`GoToR`, `GoToE`), play media or submit data, embedded files (also PDF 2.0 `/AF`), file-attachment and media annotations, and XFA forms are rejected. Word: macros (also in a renamed `.docm`, whatever the macro part is called), ActiveX, OLE objects, fields that run programs or fetch files (`DDE`, `DDEAUTO`, `INCLUDEPICTURE`, `INCLUDETEXT`, `LINK`, `IMPORT`), and external content such as remote templates are rejected. Ordinary web hyperlinks are allowed. |
 | Metadata | Titles from file properties are cut to one line of at most 200 characters, without control characters |
-| Size | Bytes are counted as they arrive: 25 MB per file, 20 files and 100 MB per upload |
+| Size | Bytes are counted as they arrive: 25 MB per file, 20 files and 100 MB per upload. The 100 MB counts the bytes really received, not the sizes the browser reports. |
 | File name | Up to 255 characters, no control characters |
 | Word "zip bombs" | Rejected when a part would expand beyond 50 MB (100 MB for the whole package), or a part over 1 MB expands more than 100× |
+| Extracted text | At most 5 million characters per Word, PDF or CSV file (CSV rows repeat their column names, so a small file can expand). A CSV row has at most 16,384 columns. |
+| PDF expansion | A few kilobytes of PDF can expand to gigabytes, so PDFs are measured before any page is laid out. A compressed stream may expand to 32 MB (512 MB for all of them). A page may run 8 MB of drawing instructions, counting a nested form every time it is drawn, and show 256 KB of text. The whole document may run 256 MB. |
 | Malformed HTML | Parsing gives up after 2 seconds instead of tying up the server |
-| Memory | At most 2 files are read at a time, across all users |
+| Memory and time | At most 2 files are read at a time, across all users (the learning portal's file load included). Reading one file stops after 60 seconds (`Rag:Limits:ExtractionTimeout`), and pressing Stop or closing the tab frees its slot. These limits bound this app's own readers; only a separate process with a memory limit could also bound a bug inside the PDF library. |
 | Library size | At most 500 documents and 20,000 passages in total (`Rag:Limits:MaxDocuments` / `MaxChunks`). Search compares every question with every passage in memory, so the limit keeps search-as-you-type fast. Checked before a document is embedded; a new version of a file that is already in the library is always accepted. |
 
 What is read: the text of PDFs (no OCR, so scanned PDFs are rejected), the body of Word documents (headings, paragraphs
@@ -267,7 +271,10 @@ and tables; not headers, footers, footnotes or comments), the visible text of HT
 or plain text as written.
 
 Questions are limited to 1,000 characters, and each browser tab to 10 AI answers and 120 searches a minute
-(`Rag:Limits`). Responses carry security headers (CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
+(`Rag:Limits`), in the demo portal, the learning portal's Ask page and the Retrieval Lab. The Chunking Lab splits up to
+100,000 characters at a time, and the Knowledge Base takes up to 2 MB of pasted text. Long pasted text is read from the
+browser as a stream when it is needed, not sent with every keystroke (Blazor's connection limits a message to 32 KB).
+Responses carry security headers (CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
 and errors are logged in full but shown to users without internal details.
 
 ## Troubleshooting
@@ -288,6 +295,7 @@ and errors are logged in full but shown to users without internal details.
 | An upload fails: *The file's content doesn't match its extension* | The file was renamed, or is damaged | Upload the original file in a supported format |
 | An upload fails: *not valid UTF-8 text* | The text file uses an old encoding (e.g. Windows-1252) | Open it in an editor and save it as UTF-8 |
 | An upload fails: *encrypted*, *active content* or *hidden after its end* | The file is password-protected, contains scripts, macros or embedded files, or carries extra data | Remove the protection, or save a clean copy (e.g. *Print to PDF*, or *Save As* `.docx` in Word) |
+| An upload fails: *too large or too complex to index*, *too large to index* or *took longer than* | The file expands to more text or drawing instructions than the demo reads, or reading it ran past `Rag:Limits:ExtractionTimeout` | Split the document, or export only the pages you need (e.g. *Print to PDF* for a page range) |
 | An upload fails: *the knowledge base … its limit* | The library would exceed `Rag:Limits:MaxDocuments` or `MaxChunks` | Delete documents you no longer need, or raise the limit (search gets slower with more passages) |
 | The app stops at startup: *Invalid AI configuration* or *The prompt budget … can't hold* | `AI:Ollama:ContextWindow` is not larger than `MaxOutputTokens`, or leaves too little room for a prompt | Raise `ContextWindow` (8192 is the default; 2048 is the smallest that works with the default limits) or lower `MaxOutputTokens` |
 | A link in an AI answer shows as text with its address | Its host is not in `Rag:Answers:AllowedLinkHosts` | Expected for sites outside your organisation. Add a host only if you trust every page on it |
@@ -307,7 +315,10 @@ How search stays precise:
 - **Hybrid ranking.** BM25 keyword ranking and vector similarity are fused with Reciprocal Rank Fusion, plus an
   idf-weighted **coverage** signal (a passage containing the rare words you typed beats one repeating a common word)
   and an **exact-phrase** boost. Weak tails below 35% of the best result are cut (`Rag:Search:RelativeCutoff`).
-- **Operators.** `"quoted phrase"` must appear word for word; `-word` excludes passages.
+- **Operators.** `"quoted phrase"` must appear word for word; `-word` and `-"quoted phrase"` exclude passages. Inside
+  quotes a minus sign is part of the phrase.
+- **Word forms.** "leave", "leaves" and "leaving" match each other, and so do "exceed", "exceeds" and "exceeded"; words
+  that only differ by a silent "e" stay apart ("car" and "care", "note" and "not").
 - **Typos.** When a query finds nothing, words that occur nowhere are corrected from the index vocabulary ("Showing
   results for *parental leave*. Search instead for …"). When it does find something, the correction is only offered
   ("Did you mean …?"), because a word missing from the library is often not a typo: "contractors" is not "contracted".
@@ -359,6 +370,7 @@ providers is a configuration change. Settings in `src/RagPoc.Web/appsettings.jso
 | `Rag:Limits:MaxQuestionLength` | `1000` | Longest question or search, in characters |
 | `Rag:Limits:AnswersPerMinute` / `SearchesPerMinute` | `10` / `120` | Per browser tab |
 | `Rag:Limits:MaxUploadBytes` / `MaxConcurrentExtractions` | `104857600` (100 MB) / `2` | Per upload / across all users |
+| `Rag:Limits:ExtractionTimeout` | `00:01:00` | Longest time reading one uploaded file may take |
 | `Rag:Limits:RequestsPerMinutePerIp` | `120` | Page loads and connections from one IP address |
 | `Rag:Limits:MaxDocuments` / `MaxChunks` | `500` / `20000` | Library size (documents / passages); a document that would exceed it is refused before it is embedded |
 | `Rag:Answers:AllowedLinkHosts` | `[ "northwind.example" ]` | Hosts (and subdomains) that links in AI answers may point to; other links are shown as text |
@@ -413,8 +425,10 @@ dotnet run -c Release --project tools/RagPoc.Evaluation -- --retrieval-only  # r
 dotnet run -c Release --project tools/RagPoc.Evaluation -- --out ../eval-runs # write the results somewhere else
 ```
 
-Latest run of the default configuration (`nomic-embed-text` + `qwen3.5:4b`, CPU only): recall@5 18/18, refusal
-accuracy 24/24, citation validity 18/18, all 25 cases passing their automatic checks, median latency 6.5 s.
+Recorded run of the default configuration (`nomic-embed-text` + `qwen3.5:4b`, CPU only): recall@5 18/18, refusal
+accuracy 24/24, citation validity 18/18, all 25 cases passing their automatic checks, median latency 6.5 s. These are
+single-run results, and a small model varies between runs: a re-run on 2026-11-18 gave 18/18, 24/24, 19/19 and 25/25
+with a median of 7.2 s; one on 2026-11-16 gave 24/25 cases (one answer without a citation) and a median of 8.1 s.
 [`docs/evaluation/README.md`](docs/evaluation/README.md) has the details, explains how the task prefixes, the section
 headings and the similarity thresholds were chosen from these measurements, and lists what still needs a person to
 check (faithfulness).

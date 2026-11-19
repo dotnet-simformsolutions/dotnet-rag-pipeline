@@ -1,8 +1,11 @@
 @page "/learn/chunking-lab"
+@using System.Text
 @using RagPoc.Core.Chunking
+@implements IDisposable
 @inject ITextChunkerFactory ChunkerFactory
 @inject SampleDocumentLoader SampleLoader
 @inject IOptions<ChunkingOptions> ChunkingDefaults
+@inject IJSRuntime JS
 
 <PageTitle>Chunking Lab · RAG.NET</PageTitle>
 
@@ -56,8 +59,9 @@
         </div>
 
         <div class="field mb-0">
-            <label class="label" for="text">Text <span class="help">@text.Length.ToString("N0", CultureInfo.InvariantCulture) chars</span></label>
-            <textarea id="text" class="textarea" style="min-height:300px" @bind="text" @bind:event="oninput" @bind:after="Recompute"></textarea>
+            @* Not bound: after a pause in typing the text is read from the browser as a stream (TextChanged). *@
+            <label class="label" for="text">Text <span class="help" id="text-count"></span></label>
+            <textarea id="text" class="textarea" style="min-height:300px"></textarea>
         </div>
     </div>
 
@@ -82,12 +86,20 @@
 </div>
 
 @code {
+    /// <summary>Longest text the lab splits; every chunk is drawn on the page, so a book would make it unusable.</summary>
+    private const int MaxTextLength = 100_000;
+
+    // A character takes at most 4 bytes in UTF-8, so more bytes than this is certainly too long.
+    private const long MaxTextBytes = MaxTextLength * 4L;
+
     private IReadOnlyList<SampleDocument> samples = [];
     private ChunkingOptions options = new();
     private string text = string.Empty;
     private string normalizedText = string.Empty;
     private bool compare;
     private string? error;
+    private DotNetObjectReference<ChunkingLab>? self;
+    private int textVersion;
 
     private IReadOnlyList<TextChunk> sentenceChunks = [];
     private IReadOnlyList<TextChunk> fixedChunks = [];
@@ -102,15 +114,78 @@
         Recompute();
     }
 
-    private void LoadSample(ChangeEventArgs e)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            self = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("ragDemo.setText", "text", text);
+            await JS.InvokeVoidAsync("ragDemo.watchText", "text", "text-count", self, nameof(TextChanged), 300);
+        }
+    }
+
+    private async Task LoadSample(ChangeEventArgs e)
     {
         var sample = samples.FirstOrDefault(s => s.FileName == e.Value?.ToString());
         if (sample is not null)
         {
+            textVersion++;
             text = sample.Content;
             Recompute();
+            await JS.InvokeVoidAsync("ragDemo.setText", "text", text);
         }
     }
+
+    /// <summary>
+    /// Called from the browser after a pause in typing. The text is read as a stream: sent with every input event, a long
+    /// text would exceed the connection's message limit and be lost without an error.
+    /// </summary>
+    [JSInvokable]
+    public async Task TextChanged()
+    {
+        var version = ++textVersion;
+        try
+        {
+            var reference = await JS.InvokeAsync<IJSStreamReference>("ragDemo.readText", "text");
+            await using (reference)
+            {
+                var value = string.Empty;
+                var tooLong = reference.Length > MaxTextBytes;
+                if (!tooLong)
+                {
+                    await using var stream = await reference.OpenReadStreamAsync(MaxTextBytes);
+                    using var reader = new StreamReader(stream, Encoding.UTF8);
+                    value = await reader.ReadToEndAsync();
+                    tooLong = value.Length > MaxTextLength;
+                }
+
+                if (version != textVersion)
+                {
+                    return; // a newer edit (or a sample) has replaced this text meanwhile
+                }
+
+                if (tooLong)
+                {
+                    error = $"The Chunking Lab splits up to {MaxTextLength.ToString("N0", CultureInfo.InvariantCulture)} characters at a time. Use a shorter extract.";
+                    sentenceChunks = fixedChunks = [];
+                    normalizedText = string.Empty;
+                }
+                else
+                {
+                    text = value;
+                    Recompute();
+                }
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            return; // the tab was closed
+        }
+
+        StateHasChanged();
+    }
+
+    public void Dispose() => self?.Dispose();
 
     private void SetStrategy(ChunkingStrategy strategy)
     {

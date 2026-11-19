@@ -122,6 +122,78 @@ public class DocumentUploadServiceTests
         Assert.Null(_uploads.GetFileInfo(outcome.Document.Id));
     }
 
+    /// <summary>Review finding RPOC-007: a file whose reading never ends must not keep an extraction slot.</summary>
+    [Fact]
+    public async Task Reading_that_takes_too_long_is_stopped_and_frees_its_slot()
+    {
+        var rag = new TestRag();
+        var limits = new UsageLimitOptions { MaxConcurrentExtractions = 1, ExtractionTimeout = TimeSpan.FromMilliseconds(300) };
+        using var uploads = new DocumentUploadService(new SlowExtractor(), rag.Ingestion, rag.Documents, Opts.Create(new ChunkingOptions()), Opts.Create(limits));
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => uploads.UploadAsync(new MemoryStream("hang"u8.ToArray()), "stuck.txt"));
+        var next = await uploads.UploadAsync(new MemoryStream("Employees receive 24 days of paid annual leave."u8.ToArray()), "leave.txt")
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Contains("took longer than", error.Message, StringComparison.Ordinal);
+        Assert.Equal("leave.txt", next.File.FileName);
+    }
+
+    [Fact]
+    public async Task Cancelling_an_upload_frees_its_slot()
+    {
+        var rag = new TestRag();
+        var limits = new UsageLimitOptions { MaxConcurrentExtractions = 1, ExtractionTimeout = TimeSpan.FromMinutes(5) };
+        using var uploads = new DocumentUploadService(new SlowExtractor(), rag.Ingestion, rag.Documents, Opts.Create(new ChunkingOptions()), Opts.Create(limits));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uploads.UploadAsync(new MemoryStream("hang"u8.ToArray()), "stuck.txt", cancellation.Token));
+        var next = await uploads.UploadAsync(new MemoryStream("Employees receive 24 days of paid annual leave."u8.ToArray()), "leave.txt")
+            .WaitAsync(TimeSpan.FromSeconds(1));
+
+        Assert.Equal("leave.txt", next.File.FileName);
+    }
+
+    /// <summary>Review finding RPOC-021: the per-upload total counts real bytes, not the sizes the browser reports.</summary>
+    [Fact]
+    public async Task The_total_of_one_upload_counts_the_bytes_really_received()
+    {
+        var rag = new TestRag();
+        using var uploads = new DocumentUploadService(
+            new DocumentTextExtractor(), rag.Ingestion, rag.Documents, Opts.Create(new ChunkingOptions()), Opts.Create(new UsageLimitOptions { MaxUploadBytes = 1000 }));
+        var batch = uploads.StartUpload();
+        var file = Encoding.UTF8.GetBytes(string.Join(' ', Enumerable.Repeat("Annual leave is 24 days.", 12))); // about 300 bytes
+
+        for (var i = 0; i < 3; i++)
+        {
+            await uploads.UploadAsync(new ForwardOnlyStream(file), $"part{i}.txt", batch);
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => uploads.UploadAsync(new ForwardOnlyStream(file), "part3.txt", batch));
+
+        Assert.Contains("in total", error.Message, StringComparison.Ordinal);
+        Assert.Equal(3, rag.Documents.GetAll().Count);
+    }
+
+    /// <summary>Returns only after the extraction is cancelled, like a reader stuck on a crafted file.</summary>
+    private sealed class SlowExtractor : RagPoc.Core.Abstractions.IDocumentTextExtractor
+    {
+        private readonly DocumentTextExtractor _real = new();
+
+        public IReadOnlyList<string> SupportedExtensions => _real.SupportedExtensions;
+
+        public bool CanExtract(string fileName) => _real.CanExtract(fileName);
+
+        public async Task<RagPoc.Core.Models.ExtractedDocument> ExtractAsync(Stream content, string fileName, CancellationToken cancellationToken = default)
+        {
+            if (fileName.StartsWith("stuck", StringComparison.Ordinal))
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return await _real.ExtractAsync(content, fileName, cancellationToken);
+        }
+    }
+
     [Fact]
     public async Task Clearing_the_library_forgets_every_file()
     {

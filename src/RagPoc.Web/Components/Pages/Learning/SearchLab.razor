@@ -7,6 +7,7 @@
 @inject AiProviderInfo Providers
 @inject IOptions<RetrievalOptions> RetrievalDefaults
 @inject ILogger<SearchLab> Logger
+@inject UsageLimiter Limiter
 
 <PageTitle>Retrieval Lab · RAG.NET</PageTitle>
 
@@ -122,11 +123,11 @@
         <div class="grid-2">
             <div class="field mb-0">
                 <label class="label" for="text-a">Text A</label>
-                <input id="text-a" class="input" @bind="textA" @bind:event="oninput" />
+                <input id="text-a" class="input" @bind="textA" @bind:event="oninput" maxlength="1000" />
             </div>
             <div class="field mb-0">
                 <label class="label" for="text-b">Text B</label>
-                <input id="text-b" class="input" @bind="textB" @bind:event="oninput" />
+                <input id="text-b" class="input" @bind="textB" @bind:event="oninput" maxlength="1000" />
             </div>
         </div>
         <div class="row mt-2">
@@ -183,6 +184,12 @@
             return;
         }
 
+        // The same per-tab limits as the demo's search: every search embeds the query.
+        if (!CanEmbed(query))
+        {
+            return;
+        }
+
         isSearching = true;
         error = null;
         try
@@ -206,6 +213,11 @@
 
     private async Task CompareAsync()
     {
+        if (!CanEmbed(textA, textB))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -216,6 +228,24 @@
         {
             error = UiErrors.Embedding(Logger, ex, "Retrieval lab comparison", Providers);
         }
+    }
+
+    /// <summary>Applies the question-length limit and the per-tab search rate limit; shows why when it refuses.</summary>
+    private bool CanEmbed(params string[] texts)
+    {
+        if (texts.Any(Limiter.IsTooLong))
+        {
+            error = Limiter.QuestionTooLongMessage;
+            return false;
+        }
+
+        if (!Limiter.TryStartSearch())
+        {
+            error = UsageLimiter.TooManySearchesMessage;
+            return false;
+        }
+
+        return true;
     }
 
     private string DescribeSimilarity(float score) => score switch

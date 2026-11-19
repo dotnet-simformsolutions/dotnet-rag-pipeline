@@ -12,7 +12,9 @@ namespace RagPoc.Infrastructure.Documents;
 /// lines, so lines that continue a sentence are re-joined (and words hyphenated across lines are mended);
 /// otherwise every line would become its own "sentence" during chunking.
 /// Parsing is strict (no repair of damaged files), and PDFs carrying active content are refused: JavaScript, actions
-/// that launch programs or submit data, embedded files and XFA forms.
+/// that launch programs, open other files or submit data, embedded files, multimedia and XFA forms.
+/// Before any page is laid out, the work it needs is bounded (<see cref="PdfContentBudget"/>), because a small PDF can
+/// expand to gigabytes of content; the extracted text is capped like a Word document's.
 /// </summary>
 internal sealed class PdfDocumentReader : IDocumentReader
 {
@@ -21,9 +23,29 @@ internal sealed class PdfDocumentReader : IDocumentReader
     internal const string ActiveContentMessage =
         "This PDF contains active content (JavaScript, actions that launch programs or send data, embedded files or XFA forms). It was rejected for safety.";
 
-    /// <summary>Action types that run code, start programs, open embedded files or send data somewhere.</summary>
-    private static readonly HashSet<string> DangerousActions =
-        new(StringComparer.Ordinal) { "JavaScript", "Launch", "ImportData", "SubmitForm", "RichMediaExecute", "GoToE" };
+    internal const string TooLargeMessage =
+        "This PDF is too large or too complex to index: its pages expand to more text or drawing instructions than this demo reads.";
+
+    /// <summary>Most extracted text kept (about 2,000 pages), the same cap as for Word documents.</summary>
+    internal const int MaxTextCharacters = DocxDocumentReader.MaxTextCharacters;
+
+    /// <summary>Largest size one compressed stream (a font, page content, an object stream) may expand to.</summary>
+    internal const long MaxStreamBytes = 32 * 1024 * 1024;
+
+    /// <summary>Largest size all compressed streams other than images may expand to together.</summary>
+    internal const long MaxDecodedBytes = 512 * 1024 * 1024;
+
+    /// <summary>Action types that run code, start programs, open other or embedded files, play media or send data somewhere.</summary>
+    private static readonly HashSet<string> DangerousActions = new(StringComparer.Ordinal)
+    {
+        "JavaScript", "Launch", "ImportData", "SubmitForm", "RichMediaExecute", "GoToE", "GoToR", "Rendition", "Sound", "Movie",
+    };
+
+    /// <summary>Entries that only exist to hold scripts, automatic actions, embedded files or XFA forms.</summary>
+    private static readonly string[] ActiveKeys = ["JS", "JavaScript", "AA", "EF", "EmbeddedFiles", "XFA", "RichMediaContent"];
+
+    /// <summary>Annotation types that carry files or play media.</summary>
+    private static readonly HashSet<string> ActiveSubtypes = new(StringComparer.Ordinal) { "FileAttachment", "RichMedia", "Movie", "Sound", "Screen" };
 
     public string Format => "PDF";
 
@@ -39,13 +61,23 @@ internal sealed class PdfDocumentReader : IDocumentReader
                 throw DocumentRejection.Create(EncryptedMessage);
             }
 
-            EnsureNoActiveContent(pdf);
+            ScanObjects(pdf, cancellationToken);
+            PdfContentBudget.Check(pdf, cancellationToken);
 
-            var pages = new List<string>(pdf.NumberOfPages);
+            // The page count in the file is not trusted for sizing: it is just a number the file states.
+            var pages = new List<string>();
+            long characters = 0;
             foreach (var page in pdf.GetPages())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                pages.Add(Reflow(ContentOrderTextExtractor.GetText(page)));
+                var text = Reflow(ContentOrderTextExtractor.GetText(page));
+                characters += text.Length + 2;
+                if (characters > MaxTextCharacters)
+                {
+                    throw DocumentRejection.Create(TooLargeMessage);
+                }
+
+                pages.Add(text);
             }
 
             var title = pdf.Information.Title?.Trim();
@@ -62,68 +94,87 @@ internal sealed class PdfDocumentReader : IDocumentReader
     }
 
     /// <summary>
-    /// Looks where a PDF declares active content: the document catalog (open action, document-level actions,
-    /// JavaScript and embedded-file name trees, XFA forms), the embedded files, and every page's annotations.
+    /// Visits every object the cross-reference table lists, rather than only the usual places (catalog, pages,
+    /// annotations): an action can also hang off an outline item, a page's additional actions, a form field or another
+    /// action's "Next" chain. Each object is visited once and references are not followed, so the scan is linear in the
+    /// size of the file and a chain that refers back to itself can't make it loop.
+    /// It also checks that no compressed stream other than an image expands to more than PdfPig should decode.
     /// </summary>
-    private static void EnsureNoActiveContent(PdfDocument pdf)
+    private static void ScanObjects(PdfDocument pdf, CancellationToken cancellationToken)
     {
         var scanner = pdf.Structure.TokenScanner;
-        var catalog = pdf.Structure.Catalog.CatalogDictionary;
+        long decoded = 0;
+        var visited = 0;
 
-        var names = Resolve<DictionaryToken>(catalog, "Names", scanner);
-        var acroForm = Resolve<DictionaryToken>(catalog, "AcroForm", scanner);
-        if (catalog.Data.ContainsKey("AA")
-            || IsDangerousAction(Resolve<DictionaryToken>(catalog, "OpenAction", scanner), scanner)
-            || names?.Data.ContainsKey("JavaScript") == true
-            || names?.Data.ContainsKey("EmbeddedFiles") == true
-            || acroForm?.Data.ContainsKey("XFA") == true
-            || (pdf.Advanced.TryGetEmbeddedFiles(out var files) && files.Count > 0))
+        foreach (var reference in pdf.Structure.CrossReferenceTable.ObjectOffsets.Keys)
         {
-            throw DocumentRejection.Create(ActiveContentMessage);
-        }
-
-        foreach (var page in pdf.GetPages())
-        {
-            foreach (var annotation in page.GetAnnotations())
+            if (++visited % 256 == 0)
             {
-                var dictionary = annotation.AnnotationDictionary;
-                var subtype = Resolve<NameToken>(dictionary, "Subtype", scanner)?.Data;
-                if (dictionary.Data.ContainsKey("AA")
-                    || subtype is "FileAttachment" or "RichMedia" or "Movie" or "Sound" or "Screen"
-                    || IsDangerousAction(Resolve<DictionaryToken>(dictionary, "A", scanner), scanner))
-                {
-                    throw DocumentRejection.Create(ActiveContentMessage);
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            var value = scanner.Get(reference)?.Data;
+            if (value is null)
+            {
+                continue;
+            }
+
+            if (HasActiveContent(value, scanner))
+            {
+                throw DocumentRejection.Create(ActiveContentMessage);
+            }
+
+            if (value is StreamToken stream && Resolve<NameToken>(stream.StreamDictionary, "Subtype", scanner)?.Data != "Image")
+            {
+                var length = PdfStreams.DecodedLength(stream, Math.Min(MaxStreamBytes, MaxDecodedBytes - decoded), scanner)
+                    ?? throw DocumentRejection.Create(TooLargeMessage);
+                decoded += length;
             }
         }
     }
 
-    /// <summary>An action is dangerous by type, or because one of the actions chained after it ("Next") is.</summary>
-    private static bool IsDangerousAction(DictionaryToken? action, IPdfTokenScanner scanner, int depth = 0)
+    /// <summary>
+    /// Walks one object's direct values (nested dictionaries and arrays) without recursion, looking for active entries,
+    /// dangerous action types and media annotations.
+    /// </summary>
+    private static bool HasActiveContent(IToken value, IPdfTokenScanner scanner)
     {
-        if (action is null || depth > 16)
+        var pending = new Stack<IToken>();
+        pending.Push(value);
+        while (pending.Count > 0)
         {
-            return false;
+            switch (pending.Pop())
+            {
+                case StreamToken stream:
+                    pending.Push(stream.StreamDictionary);
+                    break;
+
+                case ArrayToken array:
+                    foreach (var item in array.Data)
+                    {
+                        pending.Push(item);
+                    }
+
+                    break;
+
+                case DictionaryToken dictionary:
+                    if (ActiveKeys.Any(dictionary.Data.ContainsKey)
+                        || (Resolve<NameToken>(dictionary, "S", scanner)?.Data is { } action && DangerousActions.Contains(action))
+                        || (Resolve<NameToken>(dictionary, "Subtype", scanner)?.Data is { } subtype && ActiveSubtypes.Contains(subtype)))
+                    {
+                        return true;
+                    }
+
+                    foreach (var item in dictionary.Data.Values)
+                    {
+                        pending.Push(item);
+                    }
+
+                    break;
+            }
         }
 
-        if (Resolve<NameToken>(action, "S", scanner)?.Data is { } type && DangerousActions.Contains(type))
-        {
-            return true;
-        }
-
-        if (!action.Data.TryGetValue("Next", out var next))
-        {
-            return false;
-        }
-
-        if (DirectObjectFinder.TryGet(next, scanner, out DictionaryToken? single))
-        {
-            return IsDangerousAction(single, scanner, depth + 1);
-        }
-
-        return DirectObjectFinder.TryGet(next, scanner, out ArrayToken? chain)
-            && chain.Data.Any(item => DirectObjectFinder.TryGet(item, scanner, out DictionaryToken? linked)
-                                      && IsDangerousAction(linked, scanner, depth + 1));
+        return false;
     }
 
     /// <summary>Reads a dictionary entry, following an indirect reference ("12 0 R") to the object it points at.</summary>

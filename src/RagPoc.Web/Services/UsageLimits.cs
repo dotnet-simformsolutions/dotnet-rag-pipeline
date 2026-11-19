@@ -23,6 +23,12 @@ public sealed class UsageLimitOptions
     /// <summary>Files read at the same time across all users; each is buffered in memory while it is read.</summary>
     public int MaxConcurrentExtractions { get; set; } = 2;
 
+    /// <summary>
+    /// Longest time reading one file (extracting its text) may take. A file that takes longer is refused, so a damaged or
+    /// crafted file can't hold one of the <see cref="MaxConcurrentExtractions"/> slots for ever.
+    /// </summary>
+    public TimeSpan ExtractionTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
     /// <summary>Page loads and connections per minute from one IP address.</summary>
     public int RequestsPerMinutePerIp { get; set; } = 120;
 }

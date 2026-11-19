@@ -106,6 +106,36 @@ public class HybridSearchServiceTests
         Assert.DoesNotContain(response.Hits, h => h.Chunk.Text.Contains("sick", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>Review finding RPOC-016: <c>-"phrase"</c> removes the passages that contain the phrase.</summary>
+    [Fact]
+    public async Task Excluded_phrases_remove_passages()
+    {
+        await IngestAsync();
+
+        var response = await _search.SearchAsync(new SearchRequest("leave -\"sick leave\"") { Mode = SearchMode.Keyword });
+
+        Assert.NotEmpty(response.Hits);
+        Assert.DoesNotContain(response.Hits, h => h.Chunk.Text.Contains("sick leave", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(response.Hits, h => h.Chunk.Text.Contains("parental leave", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Review finding RPOC-010: "car" must not match "care", nor "exceed" miss "exceeds".</summary>
+    [Fact]
+    public async Task Word_families_match_and_look_alike_words_do_not()
+    {
+        var chunking = new ChunkingOptions { Strategy = ChunkingStrategy.Sentence, ChunkSize = 120, ChunkOverlap = 0 };
+        await _ingestion.IngestAsync(new IngestionRequest("Benefits",
+            "Health care is covered for every employee and their family. Dental care is included as well.", "test", chunking));
+        await _ingestion.IngestAsync(new IngestionRequest("Company Car",
+            "A company car is provided to field sales staff. Expenses that exceed the monthly limit need approval.", "test", chunking));
+
+        var car = await _search.SearchAsync(new SearchRequest("car") { Mode = SearchMode.Keyword });
+        var exceed = await _search.SearchAsync(new SearchRequest("exceeds") { Mode = SearchMode.Keyword });
+
+        Assert.All(car.Hits, h => Assert.Equal("Company Car", h.Chunk.DocumentTitle));
+        Assert.Contains(exceed.Hits, h => h.Chunk.Text.Contains("exceed the monthly limit", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_misspelled_query_that_finds_nothing_is_corrected_and_the_original_is_reported()
     {

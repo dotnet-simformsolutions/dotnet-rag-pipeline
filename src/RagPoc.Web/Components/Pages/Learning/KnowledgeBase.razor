@@ -1,8 +1,9 @@
 @page "/learn/knowledge-base"
+@using System.Text
 @implements IDisposable
 @inject IDocumentIngestionService Ingestion
 @inject DocumentUploadService Uploads
-@inject IDocumentTextExtractor Extractor
+@inject IJSRuntime JS
 @inject ILogger<KnowledgeBase> Logger
 @inject IDocumentStore DocumentStore
 @inject IVectorStore VectorStore
@@ -58,7 +59,7 @@
 
         <div class="field">
             <label class="label" for="doc-title">Title</label>
-            <input id="doc-title" class="input" @bind="title" @bind:event="oninput" placeholder="e.g. Onboarding guide" disabled="@isBusy" />
+            <input id="doc-title" class="input" @bind="title" @bind:event="oninput" placeholder="e.g. Onboarding guide" disabled="@isBusy" maxlength="200" />
         </div>
 
         <div class="field">
@@ -67,8 +68,9 @@
         </div>
 
         <div class="field">
-            <label class="label" for="doc-content">Content <span class="help">@content.Length.ToString("N0", CultureInfo.InvariantCulture) chars</span></label>
-            <textarea id="doc-content" class="textarea" @bind="content" @bind:event="oninput" placeholder="Paste your document text here…" disabled="@isBusy"></textarea>
+            @* Not bound: the text is read from the browser as a stream when it is added (see ReadContentAsync). *@
+            <label class="label" for="doc-content">Content <span class="help" id="doc-content-count"></span></label>
+            <textarea id="doc-content" class="textarea" placeholder="Paste your document text here…" disabled="@isBusy"></textarea>
         </div>
 
         <h3 class="mt-2">Chunking settings</h3>
@@ -92,7 +94,7 @@
         <p class="help">Tip: try the same document with different settings in the <a href="learn/chunking-lab">Chunking Lab</a> first.</p>
 
         <button class="btn btn-primary btn-lg" style="width:100%" @onclick="IngestAsync"
-                disabled="@(isBusy || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(content))">
+                disabled="@(isBusy || string.IsNullOrWhiteSpace(title))">
             @if (isBusy)
             {
                 <span class="spinner"></span> <span>Indexing…</span>
@@ -187,6 +189,34 @@
 
     private void Refresh() => documents = DocumentStore.GetAll();
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await JS.InvokeVoidAsync("ragDemo.watchText", "doc-content", "doc-content-count", null, null, 0);
+        }
+    }
+
+    /// <summary>
+    /// Reads the text area as a stream. Sending a long text with input events would exceed the connection's message
+    /// limit and be lost without an error, so the text is only read here, when it is needed.
+    /// </summary>
+    private async Task<string> ReadContentAsync()
+    {
+        var text = await JS.InvokeAsync<IJSStreamReference>("ragDemo.readText", cancellation.Token, "doc-content");
+        await using (text)
+        {
+            if (text.Length > MaxFileSize)
+            {
+                throw new InvalidDataException("The text is larger than 2 MB. Split it into smaller documents.");
+            }
+
+            await using var stream = await text.OpenReadStreamAsync(MaxFileSize, cancellation.Token);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return await reader.ReadToEndAsync(cancellation.Token);
+        }
+    }
+
     private async Task LoadFileAsync(InputFileChangeEventArgs e)
     {
         var file = e.File;
@@ -205,11 +235,12 @@
 
         await RunBusyAsync(async () =>
         {
-            // Same server-side checks as the demo's uploads: valid text, no binary or appended data.
-            // OpenReadStream enforces the 2 MB limit on the bytes actually received.
+            // Same server-side checks and limits as the demo's uploads: file name, valid text, no binary or appended data,
+            // the 2 MB limit on the bytes actually received, a shared extraction slot and the time limit.
             await using var stream = file.OpenReadStream(MaxFileSize, cancellation.Token);
-            var document = await Extractor.ExtractAsync(stream, file.Name, cancellation.Token);
+            var document = await Uploads.ExtractAsync(stream, file.Name, MaxFileSize, cancellation.Token);
             content = document.Text;
+            await JS.InvokeVoidAsync("ragDemo.setText", cancellation.Token, "doc-content", content);
             source = $"Upload · {file.Name}";
             if (string.IsNullOrWhiteSpace(title))
             {
@@ -222,6 +253,13 @@
     {
         await RunBusyAsync(async () =>
         {
+            content = await ReadContentAsync();
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                ShowMessage("Paste some text or load a file first.", error: true);
+                return;
+            }
+
             lastResult = await Ingestion.IngestAsync(new IngestionRequest(title, content, source, chunking with { }), cancellation.Token);
             var duplicates = lastResult.Duplicates.Count == 0
                 ? string.Empty
@@ -229,6 +267,7 @@
             ShowMessage($"\"{lastResult.Document.Title}\" was added with {lastResult.Chunks.Count} chunks.{duplicates}", error: false);
             title = content = string.Empty;
             source = "Pasted text";
+            await JS.InvokeVoidAsync("ragDemo.setText", cancellation.Token, "doc-content", string.Empty);
         });
     }
 

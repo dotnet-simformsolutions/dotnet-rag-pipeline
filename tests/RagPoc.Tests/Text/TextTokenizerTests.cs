@@ -18,6 +18,38 @@ public class TextTokenizerTests
     public void Word_forms_with_the_same_meaning_share_a_term(string a, string b) =>
         Assert.Equal(TextTokenizer.Stem(a), TextTokenizer.Stem(b));
 
+    /// <summary>Review finding RPOC-010: a silent "e" after a short syllable changes the word.</summary>
+    [Theory]
+    [InlineData("car", "care")]
+    [InlineData("plan", "plane")]
+    [InlineData("not", "note")]
+    [InlineData("not", "notes")]
+    [InlineData("far", "fare")]
+    [InlineData("rat", "rate")]
+    [InlineData("hop", "hope")]
+    [InlineData("hopping", "hoping")]
+    [InlineData("cod", "code")]
+    public void Different_words_keep_different_terms(string a, string b) =>
+        Assert.NotEqual(TextTokenizer.Stem(a), TextTokenizer.Stem(b));
+
+    [Theory]
+    [InlineData("exceed", "exceeds", "exceeded", "exceeding")]
+    [InlineData("agree", "agrees", "agreed", "agreeing")]
+    [InlineData("care", "cares", "cared", "caring")]
+    [InlineData("note", "notes", "noted", "noting")]
+    [InlineData("rate", "rates", "rated", "rating")]
+    [InlineData("meeting", "meetings", "meet", "meets")]
+    public void Every_form_of_a_word_family_shares_one_term(params string[] forms) =>
+        Assert.Single(forms.Select(TextTokenizer.Stem).Distinct());
+
+    [Fact]
+    public void A_very_long_run_of_letters_is_stemmed_without_trouble()
+    {
+        var word = new string('y', 100_000) + "ed";
+
+        Assert.NotEmpty(TextTokenizer.Stem(word));
+    }
+
     [Theory]
     [InlineData("bring")]
     [InlineData("status")]

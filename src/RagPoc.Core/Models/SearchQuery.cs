@@ -5,8 +5,9 @@ using RagPoc.Core.Text;
 namespace RagPoc.Core.Models;
 
 /// <summary>
-/// A parsed search query. Supports the two operators people expect from a search box:
-/// <c>"quoted phrases"</c> (must appear word for word) and <c>-word</c> (must not appear).
+/// A parsed search query. Supports the operators people expect from a search box:
+/// <c>"quoted phrases"</c> (must appear word for word), <c>-word</c> (must not appear) and <c>-"phrase"</c>
+/// (must not appear word for word). Inside quotes a minus sign is part of the phrase, not an operator.
 /// </summary>
 /// <param name="Raw">The query exactly as typed.</param>
 /// <param name="Text">The query without operators: what is embedded for vector search.</param>
@@ -20,34 +21,51 @@ public sealed partial record SearchQuery(
     IReadOnlyList<string> Phrases,
     IReadOnlyList<string> ExcludedTerms)
 {
+    /// <summary>Phrases a result must not contain word for word (typed as <c>-"phrase"</c>).</summary>
+    public IReadOnlyList<string> ExcludedPhrases { get; init; } = [];
+
     public bool IsEmpty => Terms.Count == 0 && Phrases.Count == 0;
 
     public static SearchQuery Parse(string? query)
     {
         var raw = (query ?? string.Empty).Trim();
 
-        var phrases = QuotedPhrase().Matches(raw)
-            .Select(m => Whitespace().Replace(m.Groups[1].Value, " ").Trim())
-            .Where(p => p.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        // Excluded phrases first, so their quotes are not read as a required phrase.
+        var excludedPhrases = PhraseList(ExcludedPhrase().Matches(raw));
+        var rest = ExcludedPhrase().Replace(raw, " ");
 
-        var withoutPhrases = QuotedPhrase().Replace(raw, " ");
-        var excluded = ExcludedWord().Matches(withoutPhrases)
+        var phrases = PhraseList(QuotedPhrase().Matches(rest));
+        var excluded = ExcludedWord().Matches(QuotedPhrase().Replace(rest, " "))
             .SelectMany(m => TextTokenizer.Tokenize(m.Groups[1].Value))
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        // The text keeps the phrase words in place, in the order they were typed.
-        var text = Whitespace().Replace(ExcludedWord().Replace(raw, " ").Replace("\"", " ", StringComparison.Ordinal), " ").Trim();
+        // The text keeps the phrase words in place, in the order they were typed; "-word" is only an operator outside quotes.
+        var text = new StringBuilder();
+        var position = 0;
+        foreach (Match phrase in QuotedPhrase().Matches(rest))
+        {
+            text.Append(ExcludedWord().Replace(rest[position..phrase.Index], " ")).Append(' ').Append(phrase.Groups[1].Value).Append(' ');
+            position = phrase.Index + phrase.Length;
+        }
 
-        var terms = TextTokenizer.Tokenize(text)
+        text.Append(ExcludedWord().Replace(rest[position..], " "));
+        var cleaned = Whitespace().Replace(text.ToString().Replace("\"", " ", StringComparison.Ordinal), " ").Trim();
+
+        var terms = TextTokenizer.Tokenize(cleaned)
             .Where(term => !excluded.Contains(term))
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        return new SearchQuery(raw, text, terms, phrases, excluded);
+        return new SearchQuery(raw, cleaned, terms, phrases, excluded) { ExcludedPhrases = excludedPhrases };
     }
+
+    private static List<string> PhraseList(MatchCollection matches) =>
+        matches
+            .Select(m => Whitespace().Replace(m.Groups[1].Value, " ").Trim())
+            .Where(p => p.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     /// <summary>Maps each term to the word as typed ("leav" → "leave"), for showing matched and missing words.</summary>
     public IReadOnlyDictionary<string, string> GetTermLabels()
@@ -83,6 +101,9 @@ public sealed partial record SearchQuery(
 
     [GeneratedRegex("\"([^\"]+)\"")]
     private static partial Regex QuotedPhrase();
+
+    [GeneratedRegex("(?<=^|\\s)-\"([^\"]+)\"")]
+    private static partial Regex ExcludedPhrase();
 
     [GeneratedRegex(@"(?<=^|\s)-([\p{L}\p{N}]+)")]
     private static partial Regex ExcludedWord();

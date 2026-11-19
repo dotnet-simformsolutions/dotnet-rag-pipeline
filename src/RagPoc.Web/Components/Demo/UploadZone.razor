@@ -130,6 +130,9 @@
         }
 
         var files = e.GetMultipleFiles(DocumentUploadService.MaxFilesPerUpload);
+
+        // A quick check on the sizes the browser reports, so an obviously oversized upload fails at once. The limit itself
+        // is enforced on the bytes really received (the batch below).
         var totalBytes = files.Sum(f => f.Size);
         if (totalBytes > Uploads.MaxUploadBytes)
         {
@@ -144,13 +147,14 @@
         var items = files.Select(f => new QueueItem(f.Name, f.Size)).ToList();
         queue.AddRange(items);
 
+        var batch = Uploads.StartUpload();
         for (var i = 0; i < files.Count; i++)
         {
-            await UploadOneAsync(files[i], items[i]);
+            await UploadOneAsync(files[i], items[i], batch);
         }
     }
 
-    private async Task UploadOneAsync(IBrowserFile file, QueueItem item)
+    private async Task UploadOneAsync(IBrowserFile file, QueueItem item, UploadBatch batch)
     {
         if (!Uploads.IsSupported(file.Name))
         {
@@ -170,7 +174,7 @@
         try
         {
             await using var stream = file.OpenReadStream(DocumentUploadService.MaxFileSize, cancellation.Token);
-            item.Outcome = await Uploads.UploadAsync(stream, file.Name, cancellation.Token);
+            item.Outcome = await Uploads.UploadAsync(stream, file.Name, batch, cancellation.Token);
             item.Status = UploadStatus.Done;
             await OnUploaded.InvokeAsync(item.Outcome);
         }

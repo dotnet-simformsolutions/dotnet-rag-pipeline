@@ -234,7 +234,7 @@ else if (response is not null)
                         {
                             <li><button type="button" class="link-button" @onclick="() => SetScopeAsync(null)">Search all documents</button> instead of one</li>
                         }
-                        @if (response.Parsed.Phrases.Count > 0 || response.Parsed.ExcludedTerms.Count > 0)
+                        @if (response.Parsed.Phrases.Count > 0 || response.Parsed.ExcludedTerms.Count > 0 || response.Parsed.ExcludedPhrases.Count > 0)
                         {
                             <li>Remove the quotes or the <code>-</code> exclusions</li>
                         }
