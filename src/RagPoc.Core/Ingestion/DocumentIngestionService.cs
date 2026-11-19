@@ -46,7 +46,7 @@ public sealed partial class DocumentIngestionService(
         var stopwatch = Stopwatch.StartNew();
         var textChunks = chunkerFactory.Resolve(request.Chunking.Strategy).Chunk(content, request.Chunking);
         var outline = SectionOutline.Parse(content);
-        var sections = textChunks.Select(chunk => outline.PathAt(chunk.StartOffset, title)).ToList();
+        var sections = textChunks.Select((chunk, i) => outline.PathAt(LabelOffset(content, textChunks, i), title)).ToList();
         var chunkingDuration = stopwatch.Elapsed;
 
         // Checked before embedding (the slow, possibly paid step), and again when the document is registered.
@@ -138,6 +138,24 @@ public sealed partial class DocumentIngestionService(
                 $"more than its limit of {_limits.MaxChunks} (Rag:Limits:MaxChunks). Search compares every question with every " +
                 "passage, so a larger library makes it slower. Delete documents you no longer need, index with larger chunks, or raise the limit.");
         }
+    }
+
+    /// <summary>
+    /// Where a chunk's own text starts: after the overlap it repeats from the previous chunk, at its first non-blank
+    /// character. A chunk is labelled with the section in effect there, so the last sentence of the previous section,
+    /// carried over as overlap, does not give the whole chunk that section's name.
+    /// </summary>
+    internal static int LabelOffset(string content, IReadOnlyList<TextChunk> chunks, int index)
+    {
+        var chunk = chunks[index];
+        var start = index > 0 ? Math.Max(chunk.StartOffset, chunks[index - 1].EndOffset) : chunk.StartOffset;
+        while (start < chunk.EndOffset && char.IsWhiteSpace(content[start]))
+        {
+            start++;
+        }
+
+        // A chunk made only of overlap (possible with fixed-size windows) keeps its start.
+        return start < chunk.EndOffset ? start : chunk.StartOffset;
     }
 
     /// <summary>

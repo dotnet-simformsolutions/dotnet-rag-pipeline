@@ -163,6 +163,29 @@ public class DocumentIngestionServiceTests
         Assert.Equal(first.Document.Id, Assert.Single(second.Duplicates).Id);
     }
 
+    /// <summary>
+    /// Review finding RPOC-015: a chunk whose first sentence is overlap carried over from the previous section is labelled
+    /// with the section its own text belongs to.
+    /// </summary>
+    [Fact]
+    public async Task A_chunk_is_labelled_by_its_own_text_not_by_the_overlap_it_repeats()
+    {
+        const string Text =
+            "# Expense Policy\n## Training and Conferences\nConference fees are covered after approval by your manager and the finance team together. " +
+            "Training budgets are reviewed every year in January.\n## Non-Reimbursable Expenses\n" +
+            "Personal entertainment is never reimbursed. Traffic fines are the employee's own responsibility. " +
+            "Upgrades to business class are not covered unless approved in advance.";
+        var rag = new TestRag();
+
+        var result = await rag.Ingestion.IngestAsync(new IngestionRequest("Expense Policy", Text, "test",
+            new ChunkingOptions { Strategy = ChunkingStrategy.Sentence, ChunkSize = 200, ChunkOverlap = 80 }));
+
+        var overlapping = result.Chunks.Where(c => c.Text.Contains("Training budgets", StringComparison.Ordinal)
+                                                   && c.Text.Contains("Personal entertainment", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(overlapping); // the setting really carries the Training sentence over
+        Assert.All(overlapping, c => Assert.Equal("Non-Reimbursable Expenses", c.Section));
+    }
+
     [Theory]
     [InlineData("Intro", null)]
     [InlineData("Book", "Travel")]

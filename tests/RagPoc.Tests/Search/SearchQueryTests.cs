@@ -15,6 +15,29 @@ public class SearchQueryTests
         Assert.Equal(["annual", "leav", "carry"], query.Terms);
     }
 
+    /// <summary>Review finding RPOC-016.</summary>
+    [Fact]
+    public void A_minus_before_a_quoted_phrase_excludes_the_phrase()
+    {
+        var query = SearchQuery.Parse("leave -\"sick leave\"");
+
+        Assert.Equal(["sick leave"], query.ExcludedPhrases);
+        Assert.Empty(query.Phrases);
+        Assert.Empty(query.ExcludedTerms);
+        Assert.Equal("leave", query.Text);
+        Assert.Equal(["leav"], query.Terms);
+    }
+
+    [Fact]
+    public void Inside_quotes_a_minus_sign_is_part_of_the_phrase()
+    {
+        var query = SearchQuery.Parse("\"paid -sick leave\" policy");
+
+        Assert.Equal(["paid -sick leave"], query.Phrases);
+        Assert.Empty(query.ExcludedTerms);
+        Assert.Equal("paid -sick leave policy", query.Text);
+    }
+
     [Fact]
     public void A_hyphen_inside_a_word_is_not_an_exclusion()
     {

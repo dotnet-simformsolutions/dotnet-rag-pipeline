@@ -12,7 +12,7 @@ namespace RagPoc.Infrastructure.Documents;
 /// Headers, footers, footnotes and comments are not read.
 /// Before reading, the whole package is checked: every part must decompress to its declared size with a matching
 /// checksum (.NET does not verify ZIP checksums itself), and active or external content (macros, ActiveX, embedded
-/// programs, remote templates) is refused. The upload limit only applies to the compressed file, so the reader also
+/// programs, remote templates, DDE and include fields) is refused. The upload limit only applies to the compressed file, so the reader also
 /// guards against "zip bombs": small files whose XML decompresses to gigabytes.
 /// </summary>
 internal sealed class DocxDocumentReader : IDocumentReader
@@ -59,13 +59,13 @@ internal sealed class DocxDocumentReader : IDocumentReader
         try
         {
             using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
-            ValidatePackage(archive, cancellationToken);
+            var parts = ValidatePackage(archive, cancellationToken);
 
-            var body = archive.GetEntry("word/document.xml")
+            var body = parts.GetValueOrDefault("word/document.xml")
                 ?? throw new InvalidDataException("This file is not a valid Word document.");
 
             var (text, headingTitle) = ReadBody(body, cancellationToken);
-            var title = ReadPropertiesTitle(archive) ?? headingTitle;
+            var title = ReadPropertiesTitle(parts.GetValueOrDefault("docProps/core.xml")) ?? headingTitle;
             return Task.FromResult(new DocumentContent(text, title));
         }
         catch (Exception ex) when (ex is XmlException || (ex is InvalidDataException && !DocumentRejection.Is(ex)))
@@ -78,11 +78,11 @@ internal sealed class DocxDocumentReader : IDocumentReader
 
     /// <summary>
     /// Checks every part of the package before any of it is used: unique names, sizes, checksums, required parts,
-    /// and no active or external content.
+    /// and no active or external content. Returns the parts by name; OPC part names are case-insensitive.
     /// </summary>
-    private static void ValidatePackage(ZipArchive archive, CancellationToken cancellationToken)
+    private static Dictionary<string, ZipArchiveEntry> ValidatePackage(ZipArchive archive, CancellationToken cancellationToken)
     {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var parts = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         long totalBytes = 0;
 
         foreach (var entry in archive.Entries)
@@ -90,7 +90,7 @@ internal sealed class DocxDocumentReader : IDocumentReader
             cancellationToken.ThrowIfCancellationRequested();
 
             // Two parts with the same name are ambiguous: tools may disagree about which one is "the" document.
-            if (!names.Add(entry.FullName))
+            if (!parts.TryAdd(entry.FullName, entry))
             {
                 throw new InvalidDataException($"The package contains the part \"{entry.FullName}\" twice.");
             }
@@ -110,21 +110,29 @@ internal sealed class DocxDocumentReader : IDocumentReader
             VerifyChecksum(entry);
         }
 
-        if (!names.Contains("[Content_Types].xml") || !names.Contains("word/document.xml"))
+        if (!parts.TryGetValue("[Content_Types].xml", out var contentTypes) || !parts.ContainsKey("word/document.xml"))
         {
             throw new InvalidDataException("Required parts of the Word package are missing.");
         }
 
-        // A macro-enabled document (.docm) renamed to .docx still declares its macro content type.
-        if (ReadAllText(archive.GetEntry("[Content_Types].xml")!).Contains("macroEnabled", StringComparison.OrdinalIgnoreCase))
+        // A macro-enabled document (.docm) renamed to .docx still declares its macro content type. The XML is parsed, so
+        // character references ("macro&#69;nabled") can't hide it, and the declared types count whatever a part is named.
+        EnsureNoActiveContentTypes(contentTypes);
+
+        foreach (var (name, entry) in parts)
         {
-            throw DocumentRejection.Create(ActiveContentMessage);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureNoActiveRelationships(entry);
+            }
+            else if (name.StartsWith("word/", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureNoActiveFields(entry);
+            }
         }
 
-        foreach (var relationships in archive.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
-        {
-            EnsureNoExternalContent(relationships);
-        }
+        return parts;
     }
 
     /// <summary>Macros, ActiveX controls and embedded OLE programs. (Embedded charts are .xlsx parts and stay allowed.)</summary>
@@ -134,21 +142,122 @@ internal sealed class DocxDocumentReader : IDocumentReader
         || partName.Contains("/activeX/", StringComparison.OrdinalIgnoreCase)
         || (partName.Contains("/embeddings/", StringComparison.OrdinalIgnoreCase) && partName.EndsWith(".bin", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Content types of macro projects, ActiveX controls and OLE objects, and the macro-enabled document types.</summary>
+    private static bool IsActiveContentType(string contentType) =>
+        contentType.Contains("macroEnabled", StringComparison.OrdinalIgnoreCase)
+        || contentType.Contains("vbaProject", StringComparison.OrdinalIgnoreCase)
+        || contentType.Contains("vbaData", StringComparison.OrdinalIgnoreCase)
+        || contentType.Contains("activeX", StringComparison.OrdinalIgnoreCase)
+        || contentType.Contains("oleObject", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Relationship types that attach macros, ActiveX controls or OLE objects, wherever the target part is.</summary>
+    private static readonly string[] ActiveRelationshipTypes = ["/vbaProject", "/wordVbaData", "/control", "/activeXControlBinary", "/oleObject"];
+
     /// <summary>
-    /// Hyperlinks to web pages are normal. Any other relationship that points outside the file (a remote template,
-    /// a linked OLE object, an external frame) makes Word fetch content when the document is opened, so it is refused.
+    /// Field codes that make Word run a program (DDE) or fetch content from another file or address when the document is
+    /// opened or its fields are updated.
     /// </summary>
-    private static void EnsureNoExternalContent(ZipArchiveEntry relationships)
+    private static readonly HashSet<string> ActiveFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "DDE", "DDEAUTO", "INCLUDEPICTURE", "INCLUDETEXT", "LINK", "IMPORT",
+    };
+
+    private static void EnsureNoActiveContentTypes(ZipArchiveEntry contentTypes)
+    {
+        using var xml = OpenXml(contentTypes);
+        while (xml.Read())
+        {
+            if (xml.NodeType == XmlNodeType.Element && xml.LocalName is "Default" or "Override"
+                && IsActiveContentType(xml.GetAttribute("ContentType") ?? string.Empty))
+            {
+                throw DocumentRejection.Create(ActiveContentMessage);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Macro, ActiveX and OLE relationships are refused whatever the part is called. Hyperlinks to web pages are normal;
+    /// any other relationship that points outside the file (a remote template, a linked OLE object, an external frame)
+    /// makes Word fetch content when the document is opened, so it is refused.
+    /// </summary>
+    private static void EnsureNoActiveRelationships(ZipArchiveEntry relationships)
     {
         using var xml = OpenXml(relationships);
         while (xml.Read())
         {
-            if (xml.NodeType == XmlNodeType.Element && xml.LocalName == "Relationship"
-                && string.Equals(xml.GetAttribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase)
-                && !(xml.GetAttribute("Type") ?? string.Empty).EndsWith("/hyperlink", StringComparison.OrdinalIgnoreCase))
+            if (xml.NodeType != XmlNodeType.Element || xml.LocalName != "Relationship")
+            {
+                continue;
+            }
+
+            var type = xml.GetAttribute("Type") ?? string.Empty;
+            if (ActiveRelationshipTypes.Any(t => type.EndsWith(t, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw DocumentRejection.Create(ActiveContentMessage);
+            }
+
+            if (string.Equals(xml.GetAttribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase)
+                && !type.EndsWith("/hyperlink", StringComparison.OrdinalIgnoreCase))
             {
                 throw DocumentRejection.Create(ExternalContentMessage);
             }
+        }
+    }
+
+    /// <summary>
+    /// Looks at the field codes in a part: simple fields (<c>w:fldSimple w:instr</c>) and complex fields, whose code is
+    /// spread over the <c>w:instrText</c> runs between a "begin" and a "separate" or "end" field character.
+    /// </summary>
+    private static void EnsureNoActiveFields(ZipArchiveEntry part)
+    {
+        using var xml = OpenXml(part);
+        var instruction = new StringBuilder();
+        var inInstruction = false;
+        while (xml.Read())
+        {
+            switch (xml.NodeType)
+            {
+                case XmlNodeType.Element when xml.NamespaceURI == WordNamespace && xml.LocalName == "fldSimple":
+                    CheckField(xml.GetAttribute("instr", WordNamespace));
+                    break;
+
+                // Any field character ends the code collected so far: "begin" starts a new field, "separate" and "end" close it.
+                case XmlNodeType.Element when xml.NamespaceURI == WordNamespace && xml.LocalName == "fldChar":
+                    CheckField(instruction.ToString());
+                    instruction.Clear();
+                    break;
+
+                case XmlNodeType.Element when xml.NamespaceURI == WordNamespace && xml.LocalName == "instrText":
+                    inInstruction = !xml.IsEmptyElement;
+                    break;
+
+                case XmlNodeType.EndElement when xml.NamespaceURI == WordNamespace && xml.LocalName == "instrText":
+                    inInstruction = false;
+                    break;
+
+                case XmlNodeType.Text or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace when inInstruction:
+                    // Only the first word matters, so a very long code can be checked and dropped.
+                    instruction.Append(xml.Value);
+                    if (instruction.Length > 64 * 1024)
+                    {
+                        CheckField(instruction.ToString());
+                        instruction.Clear();
+                    }
+
+                    break;
+            }
+        }
+
+        CheckField(instruction.ToString());
+    }
+
+    /// <summary>A field's first word is its type: " DDEAUTO c:\\…" is a DDEAUTO field.</summary>
+    private static void CheckField(string? code)
+    {
+        var words = code?.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
+        if (words is { Length: > 0 } && ActiveFields.Contains(words[0]))
+        {
+            throw DocumentRejection.Create(ActiveContentMessage);
         }
     }
 
@@ -179,12 +288,6 @@ internal sealed class DocxDocumentReader : IDocumentReader
         {
             throw new InvalidDataException($"The part \"{entry.FullName}\" is damaged: its checksum does not match.");
         }
-    }
-
-    private static string ReadAllText(ZipArchiveEntry entry)
-    {
-        using var reader = new StreamReader(entry.Open());
-        return reader.ReadToEnd();
     }
 
     /// <summary>Rejects an entry whose declared size, or compression ratio, is beyond what a real document needs.</summary>
@@ -382,9 +485,8 @@ internal sealed class DocxDocumentReader : IDocumentReader
         public override string ToString() => _text.ToString();
     }
 
-    private static string? ReadPropertiesTitle(ZipArchive archive)
+    private static string? ReadPropertiesTitle(ZipArchiveEntry? entry)
     {
-        var entry = archive.GetEntry("docProps/core.xml");
         if (entry is null)
         {
             return null;

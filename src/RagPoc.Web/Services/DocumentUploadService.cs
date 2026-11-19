@@ -18,6 +18,28 @@ public sealed record UploadOutcome(SourceDocument Document, UploadedFile File, b
 }
 
 /// <summary>
+/// Counts the bytes really received across all files of one upload, so the per-upload limit does not depend on the
+/// file sizes the browser reports. Create one per upload with <see cref="DocumentUploadService.StartUpload"/>.
+/// </summary>
+public sealed class UploadBatch
+{
+    private long _received;
+
+    internal UploadBatch(long maxBytes) => MaxBytes = maxBytes;
+
+    public long MaxBytes { get; }
+
+    internal void Add(long bytes)
+    {
+        if (Interlocked.Add(ref _received, bytes) > MaxBytes)
+        {
+            throw new InvalidDataException(
+                $"This upload is larger than {MaxBytes / 1024 / 1024} MB in total. Upload fewer files at a time.");
+        }
+    }
+}
+
+/// <summary>
 /// Demo-portal upload flow: read the file (PDF, Word, …) → index it with the standard ingestion pipeline.
 /// Uploading a file with the same name again replaces the earlier version instead of duplicating it.
 /// </summary>
@@ -54,29 +76,22 @@ public sealed class DocumentUploadService(
 
     public UploadedFile? GetFileInfo(Guid documentId) => _files.GetValueOrDefault(documentId);
 
+    /// <summary>Starts counting the bytes of one upload of several files against <see cref="MaxUploadBytes"/>.</summary>
+    public UploadBatch StartUpload() => new(MaxUploadBytes);
+
     /// <summary>
     /// Validates and indexes one file. Everything is checked here on the server, whatever the browser claims: the name
     /// and extension, the real number of bytes received, and (in the extractor) that the content matches the extension.
     /// </summary>
-    public async Task<UploadOutcome> UploadAsync(Stream content, string fileName, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(content);
-        ValidateFileName(fileName);
-        var stopwatch = Stopwatch.StartNew();
+    public Task<UploadOutcome> UploadAsync(Stream content, string fileName, CancellationToken cancellationToken = default) =>
+        UploadAsync(content, fileName, batch: null, cancellationToken);
 
-        ExtractedDocument extracted;
-        long sizeBytes;
-        await _extractionSlots.WaitAsync(cancellationToken);
-        try
-        {
-            await using var buffer = await ReadWithinLimitAsync(content, cancellationToken);
-            sizeBytes = buffer.Length;
-            extracted = await extractor.ExtractAsync(buffer, fileName, cancellationToken);
-        }
-        finally
-        {
-            _extractionSlots.Release();
-        }
+    /// <inheritdoc cref="UploadAsync(Stream, string, CancellationToken)"/>
+    /// <param name="batch">The upload this file belongs to, whose total size is limited; null for a single file.</param>
+    public async Task<UploadOutcome> UploadAsync(Stream content, string fileName, UploadBatch? batch, CancellationToken cancellationToken = default)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var (extracted, sizeBytes) = await ReadFileAsync(content, fileName, MaxFileSize, batch, cancellationToken);
 
         var source = SourcePrefix + fileName;
         var nameLock = _nameLocks.GetOrAdd(source, _ => new SemaphoreSlim(1, 1));
@@ -110,6 +125,55 @@ public sealed class DocumentUploadService(
         }
     }
 
+    /// <summary>
+    /// Reads a file's text without indexing it (the learning portal shows it first). The same checks and limits apply as
+    /// for uploads: file name, real bytes received, one of the shared extraction slots, and the extraction time limit.
+    /// </summary>
+    public async Task<ExtractedDocument> ExtractAsync(Stream content, string fileName, long maxBytes, CancellationToken cancellationToken = default)
+    {
+        var (extracted, _) = await ReadFileAsync(content, fileName, Math.Min(maxBytes, MaxFileSize), batch: null, cancellationToken);
+        return extracted;
+    }
+
+    private async Task<(ExtractedDocument Document, long SizeBytes)> ReadFileAsync(
+        Stream content, string fileName, long maxBytes, UploadBatch? batch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ValidateFileName(fileName);
+
+        await _extractionSlots.WaitAsync(cancellationToken);
+        try
+        {
+            await using var buffer = await ReadWithinLimitAsync(content, maxBytes, batch, cancellationToken);
+            return (await ExtractWithinTimeLimitAsync(buffer, fileName, cancellationToken), buffer.Length);
+        }
+        finally
+        {
+            _extractionSlots.Release();
+        }
+    }
+
+    /// <summary>
+    /// Runs the extractor on a worker thread (the PDF reader works synchronously, which would otherwise block the user's
+    /// connection) and cancels it after <see cref="UsageLimitOptions.ExtractionTimeout"/>. The readers check the token
+    /// between pages and parts, so the slot is released soon after the limit.
+    /// </summary>
+    private async Task<ExtractedDocument> ExtractWithinTimeLimitAsync(MemoryStream buffer, string fileName, CancellationToken cancellationToken)
+    {
+        var timeout = limits.Value.ExtractionTimeout > TimeSpan.Zero ? limits.Value.ExtractionTimeout : TimeSpan.FromSeconds(60);
+        using var timeLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeLimit.CancelAfter(timeout);
+        try
+        {
+            return await Task.Run(() => extractor.ExtractAsync(buffer, fileName, timeLimit.Token), CancellationToken.None);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidDataException(
+                $"Reading \"{fileName}\" took longer than {timeout.TotalSeconds:0} seconds, so it was stopped. The file may be too large or complex for this demo.");
+        }
+    }
+
     private void ValidateFileName(string fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName) || fileName.Length > MaxFileNameLength || fileName.Any(char.IsControl))
@@ -123,26 +187,39 @@ public sealed class DocumentUploadService(
         }
     }
 
-    /// <summary>Copies the upload into memory, counting the bytes actually received, and stops once it exceeds the limit.</summary>
-    private static async Task<MemoryStream> ReadWithinLimitAsync(Stream content, CancellationToken cancellationToken)
+    /// <summary>
+    /// Copies the upload into memory, counting the bytes actually received (for the file and for its whole upload), and
+    /// stops once either exceeds its limit.
+    /// </summary>
+    private static async Task<MemoryStream> ReadWithinLimitAsync(Stream content, long maxBytes, UploadBatch? batch, CancellationToken cancellationToken)
     {
         var buffer = new MemoryStream();
-        var chunk = new byte[81920];
-        int read;
-        while ((read = await content.ReadAsync(chunk, cancellationToken)) > 0)
+        try
         {
-            if (buffer.Length + read > MaxFileSize)
+            var chunk = new byte[81920];
+            int read;
+            while ((read = await content.ReadAsync(chunk, cancellationToken)) > 0)
             {
-                await buffer.DisposeAsync();
-                throw new InvalidDataException($"The file is larger than {MaxFileSize / 1024 / 1024} MB.");
-            }
+                if (buffer.Length + read > maxBytes)
+                {
+                    throw new InvalidDataException($"The file is larger than {DisplaySize(maxBytes)}.");
+                }
 
-            buffer.Write(chunk, 0, read);
+                batch?.Add(read);
+                buffer.Write(chunk, 0, read);
+            }
+        }
+        catch
+        {
+            await buffer.DisposeAsync();
+            throw;
         }
 
         buffer.Position = 0;
         return buffer;
     }
+
+    private static string DisplaySize(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / 1024 / 1024} MB" : $"{bytes / 1024} KB";
 
     /// <summary>Removes a document from the knowledge base, together with what is known about its uploaded file.</summary>
     public async Task DeleteAsync(Guid documentId, CancellationToken cancellationToken = default)

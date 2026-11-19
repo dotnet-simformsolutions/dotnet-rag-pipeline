@@ -263,6 +263,7 @@ public sealed class HybridSearchService(
         private readonly Func<Guid, IReadOnlySet<string>?> _indexedTerms;
         private readonly HashSet<string> _terms;
         private readonly List<(Regex Pattern, IReadOnlyList<string> Terms)> _requiredPhrases;
+        private readonly List<(Regex Pattern, IReadOnlyList<string> Terms)> _excludedPhrases;
         private readonly Regex? _wholeQueryPhrase;
         private readonly List<Regex> _highlightPhrases;
 
@@ -272,6 +273,7 @@ public sealed class HybridSearchService(
             _indexedTerms = indexedTerms;
             _terms = query.Terms.ToHashSet(StringComparer.Ordinal);
             _requiredPhrases = query.Phrases.Select(p => (TextHighlighter.BuildPhrasePattern(p), TextTokenizer.Tokenize(p))).ToList();
+            _excludedPhrases = query.ExcludedPhrases.Select(p => (TextHighlighter.BuildPhrasePattern(p), TextTokenizer.Tokenize(p))).ToList();
 
             // Without quotes, a passage that contains the whole query word for word still deserves a boost.
             _wholeQueryPhrase = query.Phrases.Count == 0 && query.Terms.Count >= 2 ? TextHighlighter.BuildPhrasePattern(query.Text) : null;
@@ -294,7 +296,8 @@ public sealed class HybridSearchService(
             // A phrase pattern only matches whole words, so a phrase can only occur where all of its terms do: the
             // (cheap) term check runs first, and the regex only where it can succeed.
             if (_query.ExcludedTerms.Any(chunkTerms.Contains)
-                || !_requiredPhrases.All(p => p.Terms.All(chunkTerms.Contains) && p.Pattern.IsMatch(text)))
+                || !_requiredPhrases.All(p => p.Terms.All(chunkTerms.Contains) && p.Pattern.IsMatch(text))
+                || _excludedPhrases.Any(p => p.Terms.All(chunkTerms.Contains) && p.Pattern.IsMatch(text)))
             {
                 return false;
             }
